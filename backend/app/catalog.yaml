@@ -1,0 +1,76 @@
+# Catalogue de modèles inséré en base AU PREMIER DÉMARRAGE uniquement.
+# Ensuite, tout se gère depuis l'interface superAdmin (Administration › Modèles).
+#
+# Le profil utilisé est choisi par la variable CATALOG_PROFILE (dev | prod).
+#   default : strong (bouton « Fort »), fast (bouton « Rapide »), embedding (indexation RAG)
+#   params  : temperature, top_p, num_ctx (taille du contexte), keep_alive, think (raisonnement)
+#
+# Tags vérifiés sur https://ollama.com/library (novembre 2026).
+
+profiles:
+  # Mac M2 16 Go : ~9-10 Go réellement disponibles pour les modèles
+  dev:
+    - tag: qwen3.5:9b
+      display_name: Qwen 3.5 9B
+      description: Modèle « Fort » — meilleur rapport qualité/mémoire sur 16 Go. Vision, outils, raisonnement.
+      category: chat
+      default: strong
+      params: { temperature: 0.7, num_ctx: 16384, keep_alive: "10m", think: true }
+
+    - tag: qwen3.5:4b
+      display_name: Qwen 3.5 4B
+      description: Modèle « Rapide » — réponses quasi instantanées pour les tâches simples.
+      category: chat
+      default: fast
+      params: { temperature: 0.7, num_ctx: 8192, keep_alive: "10m", think: false }
+
+    - tag: qwen3-embedding:0.6b
+      display_name: Qwen3 Embedding 0.6B
+      description: Vectorisation des documents de contexte (multilingue, léger).
+      category: embedding
+      default: embedding
+      params: { keep_alive: "10m" }
+
+    - tag: gemma4:12b
+      display_name: Gemma 4 12B
+      description: Alternative de qualité (Google), vision. Lourd sur 16 Go — fermer les autres applis.
+      category: chat
+      enabled: false
+      params: { temperature: 0.7, num_ctx: 8192, keep_alive: "5m" }
+
+  # Serveur Linux + GPU NVIDIA 24 Go (RTX 3090 / 4090)
+  prod:
+    - tag: qwen3.8:27b
+      display_name: Qwen 3.8 27B
+      description: Modèle « Fort » — dernier Qwen dense. Vision, outils, raisonnement, contexte 256K.
+      category: chat
+      default: strong
+      params: { temperature: 0.7, num_ctx: 32768, keep_alive: "30m", think: true }
+
+    - tag: qwen3.5:9b
+      display_name: Qwen 3.5 9B
+      description: Modèle « Rapide » — très réactif sur GPU.
+      category: chat
+      default: fast
+      params: { temperature: 0.7, num_ctx: 16384, keep_alive: "30m", think: false }
+
+    - tag: qwen3-embedding:4b
+      display_name: Qwen3 Embedding 4B
+      description: Vectorisation des documents de contexte (multilingue, haute qualité).
+      category: embedding
+      default: embedding
+      params: { keep_alive: "30m" }
+
+    - tag: qwen3.6:35b
+      display_name: Qwen 3.6 35B
+      description: Encore plus fort — nécessite un GPU de 32 Go ou plus.
+      category: chat
+      enabled: false
+      params: { temperature: 0.7, num_ctx: 32768, keep_alive: "30m" }
+
+    - tag: gpt-oss:20b
+      display_name: GPT-OSS 20B
+      description: Modèle ouvert d'OpenAI, raisonnement réglable (texte uniquement).
+      category: chat
+      enabled: false
+      params: { temperature: 0.7, num_ctx: 32768, keep_alive: "30m" }

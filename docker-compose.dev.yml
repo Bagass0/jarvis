@@ -1,0 +1,46 @@
+# =====================================================================
+#  Jarvis — environnement de DÉVELOPPEMENT (Mac)
+#
+#  Dans Docker : backend FastAPI + PostgreSQL/pgvector
+#  Hors Docker : Ollama (installé sur le Mac → GPU Metal) et le frontend (npm run dev)
+#
+#  Lancer : make dev   (ou docker compose -f docker-compose.dev.yml up -d --build)
+# =====================================================================
+name: jarvis-dev
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    env_file: .env
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      target: dev
+    env_file: .env
+    environment:
+      JARVIS_ENV: dev
+      CATALOG_PROFILE: dev
+      POSTGRES_HOST: db
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app # code monté : rechargement automatique à chaque sauvegarde
+    extra_hosts:
+      # "host.docker.internal" = le Mac hôte, là où tourne Ollama
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  db_data:
