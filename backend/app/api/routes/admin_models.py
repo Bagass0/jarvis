@@ -1,41 +1,30 @@
 """Administration des modèles (superAdmin) : ajout, réglages, téléchargement, modèles par défaut."""
 
-import asyncio
-from collections.abc import AsyncIterator, Sequence
-
 from fastapi import APIRouter, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import DbSession, SuperAdminUser
-from app.api.sse import sse_event, sse_response
-from app.db.session import SessionLocal
 from app.llm.provider import ProviderError
 from app.llm.registry import get_llm_provider, normalize_tag
 from app.models.llm import LLMModel, Provider
 from app.schemas.llm import (
     AdminModelOut,
+    DownloadOut,
     ModelCreate,
     ModelParams,
     ModelUpdate,
     SetDefaultIn,
 )
-from app.services.llm_service import apply_model_info, set_default
+from app.services.jobs import enqueue_pull, to_download_out
+from app.services.llm_service import (
+    InstalledMap,
+    apply_model_info,
+    installed_by_provider,
+    set_default,
+)
 
 router = APIRouter(prefix="/admin/models", tags=["admin: modèles"])
-
-InstalledMap = dict[int, dict[str, int] | None]  # provider_id -> {tag: taille} (None = injoignable)
-
-
-async def installed_by_provider(providers: Sequence[Provider]) -> InstalledMap:
-    async def fetch(provider: Provider) -> tuple[int, dict[str, int] | None]:
-        try:
-            installed = await get_llm_provider(provider).list_installed()
-        except ProviderError:
-            return provider.id, None
-        return provider.id, {m.tag: m.size_bytes for m in installed}
-
-    return dict(await asyncio.gather(*(fetch(p) for p in providers)))
 
 
 def to_admin_out(model: LLMModel, installed: InstalledMap) -> AdminModelOut:
@@ -170,36 +159,14 @@ async def refresh_model(model_id: int, db: DbSession, _: SuperAdminUser) -> Admi
     return await _single_out(model)
 
 
-@router.post("/{model_id}/pull")
-async def pull_model(model_id: int, db: DbSession, _: SuperAdminUser):
-    """Télécharge le modèle sur son serveur, avec la progression en continu (SSE).
+@router.post("/{model_id}/pull", response_model=DownloadOut)
+async def pull_model(model_id: int, db: DbSession, _: SuperAdminUser) -> DownloadOut:
+    """Ajoute le téléchargement du modèle à la file du worker (suivi : GET /admin/downloads).
 
-    Événements : `progress` (status, completed, total)* → `done` (ou `error`).
-    Si la connexion est coupée, Ollama garde les morceaux déjà téléchargés : relancer reprend.
+    Le téléchargement continue même si la page est fermée. S'il est interrompu, Ollama garde
+    les morceaux déjà reçus : le relancer reprend là où il s'était arrêté.
     """
     model = await _get_model(db, model_id)
-    provider = get_llm_provider(model.provider)
-    tag = model.tag
-
-    async def generate() -> AsyncIterator[str]:
-        try:
-            async for progress in provider.pull(tag):
-                yield sse_event(
-                    {
-                        "type": "progress",
-                        "status": progress.status,
-                        "completed": progress.completed,
-                        "total": progress.total,
-                    }
-                )
-            info = await provider.show(tag)
-            async with SessionLocal() as session:
-                stored = await session.get(LLMModel, model_id)
-                if stored is not None:
-                    apply_model_info(stored, info)
-                    await session.commit()
-            yield sse_event({"type": "done"})
-        except ProviderError as exc:
-            yield sse_event({"type": "error", "message": str(exc)})
-
-    return sse_response(generate())
+    job = await enqueue_pull(db, model.provider_id, model.tag, model.id)
+    await db.commit()
+    return (await to_download_out(db, [job]))[0]

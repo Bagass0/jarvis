@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
@@ -11,7 +12,7 @@ from sqlalchemy import select
 from app.api.deps import CurrentUser, DbSession
 from app.api.sse import sse_event, sse_response
 from app.db.session import SessionLocal
-from app.llm.provider import ProviderError
+from app.llm.provider import ChatChunk, ProviderError
 from app.llm.registry import get_llm_provider
 from app.models.conversation import (
     DEFAULT_CONVERSATION_TITLE,
@@ -19,6 +20,7 @@ from app.models.conversation import (
     Message,
     MessageRole,
 )
+from app.models.monitoring import LLMRequest, RequestStatus
 from app.models.user import User
 from app.schemas.conversation import (
     ConversationCreate,
@@ -34,6 +36,7 @@ from app.services.llm_service import (
     chat_options,
     resolve_chat_model,
 )
+from app.services.monitoring import record_llm_request
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 logger = logging.getLogger("jarvis.chat")
@@ -164,6 +167,14 @@ async def send_message(
         "display_name": model.display_name,
     }
     conv_id, title = conversation.id, conversation.title
+    # Pour le monitoring (une ligne par génération dans monitoring_llm_requests)
+    request_info = {
+        "user_id": user.id,
+        "model_id": model.id,
+        "model_tag": model.tag,
+        "provider_id": model.provider.id,
+        "provider_name": model.provider.name,
+    }
 
     async def save_answer(content: str, thinking: str) -> int:
         async with SessionLocal() as session:
@@ -182,9 +193,17 @@ async def send_message(
         content: list[str] = []
         thinking: list[str] = []
         saved = False
+        started = time.perf_counter()
+        first_token_ms: float | None = None
+        final: ChatChunk | None = None
+        outcome, error_text = RequestStatus.CANCELLED, None  # tant qu'on n'est pas allé au bout
         yield sse_event({"type": "start", "model": model_info, "title": title})
         try:
             async for chunk in provider.chat_stream(model_tag, llm_messages, **call_options):
+                if first_token_ms is None and (chunk.content or chunk.thinking):
+                    first_token_ms = (time.perf_counter() - started) * 1000
+                if chunk.done:
+                    final = chunk
                 if chunk.thinking:
                     thinking.append(chunk.thinking)
                     yield sse_event({"type": "thinking", "content": chunk.thinking})
@@ -193,13 +212,33 @@ async def send_message(
                     yield sse_event({"type": "token", "content": chunk.content})
             message_id = await save_answer("".join(content), "".join(thinking))
             saved = True
+            outcome = RequestStatus.OK
             yield sse_event({"type": "done", "message_id": message_id})
         except ProviderError as exc:
             logger.warning("Erreur LLM (%s) : %s", model_tag, exc)
+            outcome, error_text = RequestStatus.ERROR, str(exc)
             yield sse_event({"type": "error", "message": str(exc)})
         finally:
             # Génération interrompue (bouton Stop, erreur…) : on garde la réponse partielle.
             if not saved and (content or thinking):
                 await asyncio.shield(save_answer("".join(content), "".join(thinking)))
+            speed = None
+            if final and final.completion_tokens and final.eval_ms:
+                speed = final.completion_tokens / (final.eval_ms / 1000)
+            await asyncio.shield(
+                record_llm_request(
+                    LLMRequest(
+                        **request_info,
+                        status=outcome,
+                        prompt_tokens=final.prompt_tokens if final else None,
+                        completion_tokens=final.completion_tokens if final else None,
+                        ttft_ms=first_token_ms,
+                        duration_ms=(time.perf_counter() - started) * 1000,
+                        tokens_per_second=speed,
+                        load_ms=final.load_ms if final else None,
+                        error=error_text,
+                    )
+                )
+            )
 
     return sse_response(generate())

@@ -39,12 +39,13 @@ données et les choix techniques. Pour installer et utiliser l'application, voir
 │   services    → logique métier               │
 │   llm         → interface LLMProvider        │
 │   models      → tables (SQLAlchemy)          │
+│ + worker      → tâches de fond (table jobs)  │
 └──────────┬──────────────────────┬────────────┘
            │ SQL (asyncpg)        │ HTTP (API Ollama)
 ┌──────────▼──────────┐   ┌───────▼─────────────────────┐
 │ PostgreSQL 17       │   │ Ollama (1 ou plusieurs)     │
 │ + pgvector          │   │ LLM de chat + embeddings    │
-│ users, conversations│   │ dev : sur le Mac (Metal)    │
+│ users, conversations│   │ dev : conteneur, ou Mac (GPU)│
 │ modèles, (vecteurs) │   │ prod : conteneur GPU NVIDIA │
 └─────────────────────┘   └─────────────────────────────┘
 ```
@@ -92,10 +93,10 @@ Les versions exactes sont figées dans
 jarvis/
 ├── README.md                  # présentation et utilisation
 ├── tech.md                    # ce document
-├── Makefile                   # raccourcis (make dev, make front, make prod…)
-├── docker-compose.dev.yml     # dev : backend + BDD (Ollama et Vite hors Docker)
+├── Makefile                   # raccourcis (make dev, make logs, make prod…)
+├── docker-compose.yml         # dev tout-en-un : BDD + Ollama + backend + worker + frontend
 ├── docker-compose.prod.yml    # prod : nginx + backend + BDD + Ollama GPU
-├── .env.example               # modèle de config dev   (→ .env)
+├── .env.example               # surcharges dev, facultatives (→ .env)
 ├── .env.prod.example          # modèle de config prod  (→ .env.prod)
 │
 ├── backend/
@@ -106,13 +107,14 @@ jarvis/
 │   ├── tests/
 │   └── app/
 │       ├── main.py            # création de l'app FastAPI
-│       ├── seed.py            # superAdmin, serveur Ollama, catalogue (1er démarrage)
+│       ├── seed.py            # superAdmin, serveurs Ollama de la config, catalogue
+│       ├── worker.py          # exécute les tâches de fond (téléchargements de modèles)
 │       ├── catalog.yaml       # modèles proposés au 1er démarrage (profils dev / prod)
 │       ├── core/              # config (.env), sécurité (JWT, mots de passe)
 │       ├── db/                # moteur SQLAlchemy, base déclarative
-│       ├── models/            # tables : users, llm_providers, llm_models, conversations, messages
+│       ├── models/            # tables : users, llm_providers, llm_models, conversations, messages, jobs
 │       ├── schemas/           # schémas Pydantic (entrées / sorties de l'API)
-│       ├── services/          # logique métier (choix du modèle, catalogue…)
+│       ├── services/          # logique métier (choix du modèle, bascule de serveur, file de tâches…)
 │       ├── llm/               # interface LLMProvider + implémentation Ollama
 │       └── api/
 │           ├── deps.py        # session BDD, utilisateur courant, contrôle des rôles
@@ -120,9 +122,9 @@ jarvis/
 │           └── routes/        # auth, models, conversations, admin_*
 │
 └── frontend/
-    ├── Dockerfile             # build Node → image nginx
+    ├── Dockerfile             # cible « dev » (Vite) · cible finale : build → nginx (prod)
     ├── nginx.conf             # fichiers statiques + proxy /api (prod)
-    ├── vite.config.ts         # proxy /api → localhost:8000 (dev)
+    ├── vite.config.ts         # proxy /api → backend (API_PROXY_TARGET)
     └── src/
         ├── main.tsx           # providers : thème MUI, TanStack Query, routeur
         ├── App.tsx            # routes + protections par rôle
@@ -171,12 +173,16 @@ sur `/api/docs`.
 | POST | `/conversations/{id}/messages` | propriétaire | **Envoie un message, réponse en streaming SSE** |
 | GET / POST | `/admin/models` | superAdmin | Lister (avec état d'installation) / déclarer un modèle |
 | PATCH / DELETE | `/admin/models/{id}` | superAdmin | Régler / supprimer (`?delete_from_server=true` libère le disque) |
-| POST | `/admin/models/{id}/pull` | superAdmin | **Télécharge le modèle, progression en SSE** |
+| POST | `/admin/models/{id}/pull` | superAdmin | Ajoute le téléchargement du modèle à la file du worker |
 | POST | `/admin/models/{id}/default` | superAdmin | Définir comme `strong`, `fast` ou `embedding` |
 | POST | `/admin/models/{id}/refresh` | superAdmin | Relire capacités et contexte depuis Ollama |
-| GET / POST | `/admin/providers` | superAdmin | Serveurs (avec état en ligne / version) |
+| GET / POST | `/admin/providers` | superAdmin | Serveurs (état, version, modèles manquants) / en ajouter un |
 | PATCH / DELETE | `/admin/providers/{id}` | superAdmin | Modifier / supprimer un serveur |
+| POST | `/admin/providers/{id}/activate` | superAdmin | **Bascule** : Jarvis utilise ce serveur, les modèles y sont rattachés |
+| POST | `/admin/providers/{id}/pull-missing` | superAdmin | Télécharge (en arrière-plan) les modèles activés absents du serveur |
 | GET | `/admin/providers/{id}/installed` | superAdmin | Modèles présents sur le serveur |
+| GET | `/admin/downloads` | superAdmin | Téléchargements en cours / récents, avec progression |
+| POST | `/admin/downloads/{id}/cancel` | superAdmin | Annule un téléchargement |
 | GET / POST | `/admin/users` | admin | Lister / créer des comptes |
 | PATCH | `/admin/users/{id}` | admin | Rôle, activation, mot de passe |
 
@@ -211,31 +217,52 @@ pas garantie d'être encore ouverte pendant toute la durée du streaming.
 Côté client, `fetch` + `ReadableStream` sont utilisés plutôt que `EventSource`, car ce dernier ne
 permet ni le `POST` ni l'en-tête `Authorization`.
 
-**Téléchargement** — `POST /api/admin/models/{id}/pull`
+### 4.4 Tâches de fond : le worker
+
+Télécharger un modèle prend de quelques minutes à une heure. Ce travail n'est donc pas fait
+pendant une requête HTTP, mais par un service à part, le **worker**
+([app/worker.py](backend/app/worker.py)), avec la table `jobs` comme file d'attente :
 
 ```
-data: {"type": "progress", "status": "pulling 2c1f…", "completed": 123456, "total": 6600000000}
-data: {"type": "done"}                           ← ou {"type": "error", "message": "…"}
+Interface ──POST /pull──► API ──INSERT job (queued)──► table jobs ◄──prend le job── worker
+    ▲                                                     │  progression         │
+    └──────GET /admin/downloads (toutes les 1,5 s)────────┘◄─────────────────────┘
+                                                                     ollama pull ──► serveur
 ```
 
-En fin de téléchargement, les capacités et la taille de contexte du modèle sont lues et
-enregistrées. Si la connexion est coupée, Ollama garde les morceaux déjà reçus : relancer reprend
-le téléchargement.
+- Le worker prend les tâches une par une (`SELECT … FOR UPDATE SKIP LOCKED` : sûr même avec
+  plusieurs workers) et écrit la progression en base toutes les 0,5 s.
+- **Le téléchargement continue même si la page est fermée**, et tous les onglets voient la même
+  progression.
+- **Annulation** : l'API passe la tâche à `cancelled`, le worker s'en aperçoit à la mise à jour
+  suivante et ferme la connexion à Ollama.
+- **Reprise** : au démarrage, le worker remet en file les tâches restées « en cours » (arrêt,
+  redémarrage). Ollama garde les morceaux déjà reçus, donc le téléchargement reprend où il en était.
+- En fin de téléchargement, les capacités et la taille de contexte du modèle sont lues et
+  enregistrées.
+- Pas de doublon : demander deux fois le même modèle sur le même serveur renvoie la même tâche.
 
-### 4.4 Gestion des erreurs
+La table `jobs` est générique (`kind` + `payload` JSON) : elle servira aussi à l'indexation des
+dossiers de contexte en phase 2.
+
+### 4.5 Gestion des erreurs
 
 - `ProviderError` (serveur injoignable, modèle introuvable…) est convertie en **HTTP 502** avec un
   message lisible en français, grâce au gestionnaire global de [main.py](backend/app/main.py).
 - Pendant un streaming, l'erreur est envoyée comme événement `error` (les en-têtes HTTP sont déjà
   partis).
 
-### 4.5 Démarrage
+### 4.6 Démarrage
 
 [scripts/entrypoint.sh](backend/scripts/entrypoint.sh) exécute dans l'ordre :
 
 1. `alembic upgrade head` : applique les migrations ;
-2. `python -m app.seed` : crée **si absents** le superAdmin, le premier serveur Ollama
-   (`OLLAMA_BASE_URL`) et les modèles du catalogue (`CATALOG_PROFILE`) ;
+2. `python -m app.seed` :
+   - crée **si absents** le superAdmin et les modèles du catalogue (`CATALOG_PROFILE`) ;
+   - crée ou **met à jour** les serveurs de la configuration : « Ollama Docker »
+     (`OLLAMA_BASE_URL`) et, en dev, « Ollama Mac (GPU) » (`OLLAMA_HOST_URL`) ;
+   - au tout premier démarrage, choisit le serveur principal : celui du Mac s'il répond déjà,
+     sinon Docker. Ensuite, c'est le choix fait dans l'interface qui compte ;
 3. `uvicorn` : `--reload` en dev, plusieurs workers en prod.
 
 Le seed tourne **avant** uvicorn pour éviter que plusieurs workers ne le lancent en parallèle.
@@ -284,7 +311,27 @@ Chaque modèle déclaré (table `llm_models`) porte :
 Il y a au plus **un** modèle par défaut par type : `set_default()` retire le drapeau aux autres.
 Désactiver un modèle lui retire aussi ses drapeaux par défaut.
 
-### 5.3 Des réglages aux paramètres d'appel
+### 5.3 Serveur principal et bascule
+
+Un seul serveur est **principal** (`llm_providers.is_primary`) : c'est celui que Jarvis utilise
+pour ses modèles. Dans Administration › Serveurs, cliquer sur un autre serveur en ligne appelle
+`POST /admin/providers/{id}/activate`, qui ([services/providers.py](backend/app/services/providers.py)) :
+
+1. vérifie que le serveur cible répond (sinon : refus, l'interface explique comment le démarrer) ;
+2. rattache au serveur cible **tous les modèles** de l'ancien serveur principal. Si la cible
+   déclare déjà le même tag, les deux sont fusionnés : on garde celui de la cible, avec les
+   drapeaux « par défaut », et les conversations sont redirigées vers lui ;
+3. marque la cible comme principale.
+
+Les modèles déjà téléchargés restent sur l'ancien serveur. Revenir en arrière est donc
+instantané, sans nouveau téléchargement.
+
+Les serveurs **gérés par la configuration** (`config_key` = `docker` ou `host`) ont une adresse
+définie par le `.env`, resynchronisée à chaque démarrage : elle n'est pas modifiable dans
+l'interface, et ces serveurs ne peuvent pas être supprimés (seulement désactivés). Les serveurs
+ajoutés depuis l'interface (`config_key` vide) se modifient librement.
+
+### 5.4 Des réglages aux paramètres d'appel
 
 `chat_options()` ([services/llm_service.py](backend/app/services/llm_service.py)) convertit les
 réglages stockés en paramètres Ollama :
@@ -299,7 +346,7 @@ réglages stockés en paramètres Ollama :
 - `num_ctx` est **fixé explicitement** : la valeur par défaut d'Ollama est trop petite pour de
   longues conversations ou du RAG.
 
-### 5.4 Catalogue initial
+### 5.5 Catalogue initial
 
 [backend/app/catalog.yaml](backend/app/catalog.yaml) contient deux profils, `dev` et `prod`, et
 n'est lu qu'au premier démarrage (quand la table des modèles est vide). Ensuite, la base est la
@@ -312,10 +359,10 @@ seule source de vérité.
 ```
 users                         llm_providers
 ├─ id                         ├─ id
-├─ email (unique)             ├─ name (unique)
-├─ full_name                  ├─ kind ("ollama")
-├─ hashed_password (argon2)   ├─ base_url
-├─ role (user|admin|superadmin)├─ is_active
+├─ email (unique)             ├─ name (unique), description
+├─ full_name                  ├─ kind ("ollama"), base_url
+├─ hashed_password (argon2)   ├─ config_key (docker|host|NULL, unique)
+├─ role (user|admin|superadmin)├─ is_active, is_primary
 ├─ is_active                  └─ created_at
 └─ created_at                        │ 1
         │ 1                          │
@@ -335,6 +382,11 @@ messages
 ├─ content, thinking
 ├─ model_tag            ← conservé même si le modèle est supprimé
 └─ created_at
+
+jobs                    ← file des tâches de fond (worker)
+├─ id, kind ("pull_model"), payload (jsonb : provider_id, tag, model_id)
+├─ status (queued|running|done|error|cancelled), progress (jsonb), error
+└─ created_at, started_at, finished_at
 ```
 
 - Supprimer un utilisateur supprime ses conversations (`CASCADE`). Supprimer une conversation
@@ -431,32 +483,51 @@ fois plus lentement.
 └────────────────────────────────────────────────────────┘
 ```
 
-**Solution :** en dev, Ollama est installé **directement sur macOS**. Le backend, dans Docker,
-l'appelle via `host.docker.internal`, une adresse spéciale qui désigne la machine hôte. Pour le
-code, seule la variable `OLLAMA_BASE_URL` change.
+**Conséquence mesurée** sur un Mac M2 (8 cœurs, tous alloués à Docker) : ~5 tokens/s pour un
+modèle de 0,8 B, et moins de 1 token/s estimé pour le 9 B « Fort ». Sur le GPU via Metal, le même
+9 B produit 12 à 18 tokens/s.
+
+**D'où deux serveurs en dev**, tous deux déclarés automatiquement, avec la **bascule dans
+l'interface** (Administration › Serveurs, voir §5.3) :
+
+| Serveur | Adresse vue du backend | Ollama | Pour qui |
+|---|---|---|---|
+| « Ollama Docker » | `http://ollama:11434` (`OLLAMA_BASE_URL`) | conteneur `ollama` : CPU sur Mac, GPU sur Linux + NVIDIA | démarrage immédiat, PC Linux avec GPU |
+| « Ollama Mac (GPU) » | `http://host.docker.internal:11434` (`OLLAMA_HOST_URL`) | application Ollama installée sur macOS (Metal) | usage réel sur Mac |
+
+`host.docker.internal` est une adresse spéciale qui désigne la machine hôte. Le backend et le
+worker peuvent donc joindre les deux serveurs en même temps, et la bascule ne demande aucun
+redémarrage. Le conteneur `ollama` reste démarré même s'il n'est pas utilisé : sans modèle
+chargé, il ne consomme presque pas de mémoire.
 
 ### 8.2 Comparatif
 
-| | Dev (`docker-compose.dev.yml`) | Prod (`docker-compose.prod.yml`) |
+| | Dev (`docker-compose.yml`) | Prod (`docker-compose.prod.yml`) |
 |---|---|---|
-| Ollama | Natif sur le Mac (Metal) | Conteneur `ollama/ollama` + GPU NVIDIA |
-| `OLLAMA_BASE_URL` | `http://host.docker.internal:11434` | `http://ollama:11434` |
+| Lancement | `docker compose up -d`, sans `.env` obligatoire (valeurs de dev par défaut) | `make prod`, `.env.prod` obligatoire |
+| Ollama | « Ollama Docker » ou « Ollama Mac (GPU) », au choix dans l'interface | Conteneur `ollama/ollama` + GPU NVIDIA (un seul serveur) |
+| Serveurs déclarés | `OLLAMA_BASE_URL` + `OLLAMA_HOST_URL` | `OLLAMA_BASE_URL` |
+| Modèles initiaux | Bouton « Les télécharger » (worker), une fois le serveur choisi | Service `ollama-init` au premier lancement (`OLLAMA_INIT_MODELS`), puis interface |
+| Worker | Service `worker` (même image que le backend) | Idem |
 | Backend | Cible `dev` : code monté en volume, `--reload` | Cible `prod` : code copié, utilisateur non-root, 2 workers |
-| Frontend | Vite (`npm run dev`), proxy `/api` | Build statique servi par nginx, qui fait proxy de `/api` |
-| BDD | Port 5432 exposé (outils SQL) | Non exposée |
-| Ports publiés | 8000 (API), 5432 (BDD) | **Uniquement** `HTTP_PORT` (nginx) |
+| Frontend | Cible `dev` : Vite + rechargement à chaud, code monté, `node_modules` propres au conteneur | Build statique servi par nginx, qui fait proxy de `/api` |
+| Ports publiés | `FRONTEND_PORT` (5173), `BACKEND_PORT` (8000), `DB_PORT` (5432) | **Uniquement** `HTTP_PORT` (nginx) |
 | Catalogue | Profil `dev` | Profil `prod` |
 | Swagger `/api/docs` | Activé | Désactivé |
-| Modèles initiaux | `ollama pull` manuel ou interface | Service `ollama-init` (pull automatique) |
+
+Le frontend du conteneur a son propre dossier `node_modules` (volume anonyme `/app/node_modules`) :
+les binaires natifs de Vite diffèrent entre macOS et Linux, il ne faut donc pas partager ceux du
+Mac.
 
 ### 8.3 Volumes persistants
 
 | Volume | Contenu |
 |---|---|
 | `db_data` | Base PostgreSQL |
-| `ollama_models` (prod) | Modèles téléchargés (plusieurs dizaines de Go) : ils survivent aux mises à jour |
+| `ollama_models` | Modèles téléchargés (plusieurs Go) : ils survivent aux redémarrages et aux mises à jour |
 
-En dev, les modèles sont stockés par Ollama sur le Mac (`~/.ollama/models`).
+En mode GPU Mac, les modèles sont stockés par l'application Ollama du Mac (`~/.ollama/models`).
+⚠️ `docker compose down -v` supprime les volumes, donc la base **et** les modèles du conteneur.
 
 ---
 
@@ -469,20 +540,24 @@ Toutes les variables sont lues par [core/config.py](backend/app/core/config.py).
 | `JARVIS_ENV` | `dev` | `dev` ou `prod` (fixée par le compose) |
 | `POSTGRES_USER` / `_PASSWORD` / `_DB` | `jarvis` | Identifiants de la base |
 | `POSTGRES_HOST` / `_PORT` | `db` / `5432` | Adresse de la base (fixée par le compose) |
-| `JWT_SECRET` | — (obligatoire) | Clé de signature des jetons, 32 caractères minimum |
+| `JWT_SECRET` | dev : valeur fournie · prod : obligatoire | Clé de signature des jetons, 32 caractères minimum |
 | `JWT_EXPIRE_MINUTES` | `10080` (7 j) | Durée de validité d'une session |
-| `SUPERADMIN_EMAIL` / `_PASSWORD` | — (obligatoire) | Premier superAdmin (1er démarrage uniquement) |
-| `OLLAMA_BASE_URL` | `http://host.docker.internal:11434` | Premier serveur Ollama (1er démarrage uniquement) |
+| `SUPERADMIN_EMAIL` / `_PASSWORD` | dev : `admin@jarvis.local` / `jarvis-admin` | Premier superAdmin (1er démarrage uniquement) |
+| `OLLAMA_BASE_URL` | `http://ollama:11434` | Adresse du serveur « Ollama Docker », resynchronisée à chaque démarrage |
+| `OLLAMA_HOST_URL` | dev : `http://host.docker.internal:11434` · prod : vide | Adresse du serveur « Ollama Mac (GPU) » ; vide = serveur non proposé |
 | `CATALOG_PROFILE` | `dev` | Profil de `catalog.yaml` (fixé par le compose) |
-| `CORS_ORIGINS` | `http://localhost:5173` | Origines autorisées, séparées par des virgules |
+| `CORS_ORIGINS` | dev : déduit de `FRONTEND_PORT` | Origines autorisées, séparées par des virgules |
 | `WEB_CONCURRENCY` | `2` | Workers uvicorn en prod |
-| `OLLAMA_INIT_MODELS` | — | Prod : modèles téléchargés par `ollama-init` |
+| `OLLAMA_INIT_MODELS` | — | Prod : modèles téléchargés par `ollama-init` au premier lancement |
 | `OLLAMA_MAX_LOADED_MODELS` | `2` | Prod : modèles gardés en mémoire GPU simultanément |
 | `HTTP_PORT` | `80` | Prod : port publié par nginx |
-| `DB_PORT` | `5432` | Dev : port de la base exposé sur le Mac |
+| `FRONTEND_PORT` / `BACKEND_PORT` / `DB_PORT` | `5173` / `8000` / `5432` | Dev : ports exposés sur la machine |
+| `API_PROXY_TARGET` | `http://localhost:8000` | Dev : cible du proxy `/api` de Vite (`http://backend:8000` dans Docker) |
 
-> Le serveur Ollama et le superAdmin ne sont créés qu'**une fois**. Pour les modifier ensuite, passe
-> par l'interface (Administration › Serveurs / Utilisateurs).
+> Le superAdmin n'est créé qu'**une fois** : ensuite, il se gère depuis l'interface. Les adresses
+> des serveurs « Ollama Docker » et « Ollama Mac (GPU) » suivent toujours la configuration. Le
+> choix du serveur utilisé, lui, est enregistré en base et se fait dans l'interface. Les serveurs
+> ajoutés depuis l'interface ne sont jamais modifiés par la configuration.
 
 ---
 
@@ -493,11 +568,15 @@ Toutes les variables sont lues par [core/config.py](backend/app/core/config.py).
 - **Plusieurs serveurs d'inférence** : chaque modèle est rattaché à un serveur. Exemple : petits
   modèles sur un serveur, gros modèle sur un autre GPU. Ajouter un serveur se fait depuis
   l'interface, sans redémarrage.
+- **Tâches longues hors de l'API** : les téléchargements (et demain l'indexation RAG) passent
+  par la table `jobs` et le worker. L'API reste réactive, et l'état est partagé par toutes ses
+  instances.
 - **Ollama** gère une file d'attente par modèle. Les variables `OLLAMA_NUM_PARALLEL` et
   `OLLAMA_MAX_LOADED_MODELS` règlent le parallélisme selon la mémoire GPU.
 - **Évolutions possibles** :
   - répartition de charge d'un même modèle sur plusieurs serveurs (stratégie dans `registry.py`) ;
-  - file de tâches (ex. : arq / Redis) pour l'indexation RAG des gros dossiers ;
+  - plusieurs workers (`deploy.replicas`) : la prise de tâche est déjà verrouillée
+    (`SKIP LOCKED`). Seule la remise en file au démarrage serait à affiner ;
   - moteur haute performance (vLLM) pour de nombreux utilisateurs simultanés, via un nouveau
     `LLMProvider`.
 

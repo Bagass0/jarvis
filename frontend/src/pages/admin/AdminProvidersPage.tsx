@@ -1,8 +1,8 @@
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import EditRoundedIcon from '@mui/icons-material/EditRounded';
-import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import Alert from '@mui/material/Alert';
+import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
 import Dialog from '@mui/material/Dialog';
@@ -28,7 +28,9 @@ import { useState, type FormEvent } from 'react';
 
 import { createProvider, deleteProvider, fetchProviders, updateProvider } from '../../api/endpoints';
 import type { Provider } from '../../api/types';
+import { useDownloads } from '../../api/useDownloads';
 import PageHeader from '../../components/admin/PageHeader';
+import PrimaryServerCard from '../../components/admin/PrimaryServerCard';
 import ConfirmDialog from '../../components/common/ConfirmDialog';
 import { errorMessage, useNotify } from '../../stores/notify';
 
@@ -49,7 +51,7 @@ function ProviderDialog({
   const save = useMutation({
     mutationFn: () =>
       provider
-        ? updateProvider(provider.id, { name, base_url: baseUrl })
+        ? updateProvider(provider.id, { name, ...(provider.config_key ? {} : { base_url: baseUrl }) })
         : createProvider({ name, base_url: baseUrl }),
     onSuccess: (saved) => {
       notify(
@@ -88,7 +90,12 @@ function ProviderDialog({
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
               placeholder="http://192.168.1.50:11434"
-              helperText="Adresse vue depuis le backend. Mac hôte en dev : http://host.docker.internal:11434"
+              disabled={!!provider?.config_key}
+              helperText={
+                provider?.config_key
+                  ? 'Définie par la configuration (.env) : non modifiable ici.'
+                  : 'Adresse vue depuis le backend (ex : un autre PC du réseau avec Ollama).'
+              }
             />
           </Stack>
         </DialogContent>
@@ -110,6 +117,7 @@ export default function AdminProvidersPage() {
     queryKey: ['admin', 'providers'],
     queryFn: fetchProviders,
   });
+  const downloads = useDownloads();
   const [dialog, setDialog] = useState<{ open: boolean; provider: Provider | null; key: number }>({
     open: false,
     provider: null,
@@ -144,25 +152,36 @@ export default function AdminProvidersPage() {
     <>
       <PageHeader
         title="Serveurs"
-        description="Les machines qui font tourner les modèles. Ajoute un serveur GPU pour répartir la charge : chaque modèle est rattaché à un serveur."
-        actions={
-          <>
-            <Tooltip title="Vérifier l'état">
-              <IconButton onClick={() => refetch()} disabled={isFetching}>
-                <RefreshRoundedIcon />
-              </IconButton>
-            </Tooltip>
-            <Button variant="contained" startIcon={<AddRoundedIcon />} onClick={() => open(null)}>
-              Ajouter un serveur
-            </Button>
-          </>
-        }
+        description="Les machines qui font tourner les modèles : choisis celle qu'utilise Jarvis, et télécharge-y les modèles."
       />
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {errorMessage(error)}
         </Alert>
       )}
+      <PrimaryServerCard
+        providers={data}
+        downloads={downloads.data ?? []}
+        refreshing={isFetching}
+        onRefresh={() => refetch()}
+      />
+
+      <Stack
+        direction={{ xs: 'column', sm: 'row' }}
+        sx={{ mb: 2, gap: 1, justifyContent: 'space-between', alignItems: { sm: 'center' } }}
+      >
+        <Box>
+          <Typography variant="h6" sx={{ fontWeight: 700 }}>
+            Tous les serveurs
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            Ajoute un autre PC avec Ollama (ex : une machine avec une bonne carte graphique).
+          </Typography>
+        </Box>
+        <Button variant="outlined" startIcon={<AddRoundedIcon />} onClick={() => open(null)}>
+          Ajouter un serveur
+        </Button>
+      </Stack>
       <TableContainer component={Paper} variant="outlined">
         <Table size="small" sx={{ minWidth: 700 }}>
           <TableHead>
@@ -185,7 +204,16 @@ export default function AdminProvidersPage() {
             )}
             {data?.map((provider) => (
               <TableRow key={provider.id} hover>
-                <TableCell sx={{ fontWeight: 600 }}>{provider.name}</TableCell>
+                <TableCell>
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    {provider.name}
+                  </Typography>
+                  {provider.config_key && (
+                    <Typography variant="caption" color="text.secondary">
+                      Défini par la configuration
+                    </Typography>
+                  )}
+                </TableCell>
                 <TableCell>
                   <Typography variant="body2" sx={{ fontFamily: 'monospace' }}>
                     {provider.base_url}
@@ -210,6 +238,7 @@ export default function AdminProvidersPage() {
                   <Switch
                     size="small"
                     checked={provider.is_active}
+                    disabled={provider.is_primary}
                     onChange={() => toggle.mutate(provider)}
                   />
                 </TableCell>
@@ -217,9 +246,11 @@ export default function AdminProvidersPage() {
                   <IconButton size="small" aria-label="Modifier" onClick={() => open(provider)}>
                     <EditRoundedIcon fontSize="small" />
                   </IconButton>
-                  <IconButton size="small" aria-label="Supprimer" onClick={() => setToDelete(provider)}>
-                    <DeleteOutlineRoundedIcon fontSize="small" />
-                  </IconButton>
+                  {!provider.config_key && (
+                    <IconButton size="small" aria-label="Supprimer" onClick={() => setToDelete(provider)}>
+                      <DeleteOutlineRoundedIcon fontSize="small" />
+                    </IconButton>
+                  )}
                 </TableCell>
               </TableRow>
             ))}

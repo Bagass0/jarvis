@@ -70,10 +70,32 @@ services:
       CATALOG_PROFILE: prod
       POSTGRES_HOST: db
       OLLAMA_BASE_URL: http://ollama:11434
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
     depends_on:
       db:
         condition: service_healthy
       ollama:
+        condition: service_healthy
+
+  # Tâches de fond (téléchargements de modèles depuis l'interface)
+  worker:
+    build:
+      context: ./backend
+      target: prod
+    command: ["python", "-m", "app.worker"]
+    restart: unless-stopped
+    env_file: .env.prod
+    environment:
+      JARVIS_ENV: prod
+      CATALOG_PROFILE: prod
+      POSTGRES_HOST: db
+      OLLAMA_BASE_URL: http://ollama:11434
+    depends_on:
+      backend:
         condition: service_healthy
 
   frontend:

@@ -1,23 +1,25 @@
-DEV  = docker compose -f docker-compose.dev.yml
+DEV  = docker compose
 PROD = docker compose -f docker-compose.prod.yml --env-file .env.prod
 
-.PHONY: help dev down logs front test migration migrate shell-db prod prod-down prod-logs
+.PHONY: help dev down logs worker-logs test migration migrate shell-db prod prod-down prod-logs
 
 help: ## Affiche cette aide
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
 # ---------------------------------------------------------------- DEV
-dev: ## Lance le backend + la BDD (Docker)
+dev: ## Lance tout (BDD, Ollama, backend, worker, frontend) dans Docker
 	$(DEV) up -d --build
+	@echo "\n  → Jarvis : http://localhost:$${FRONTEND_PORT:-5173}"
+	@echo "    Serveur et modèles : Administration › Serveurs\n"
 
-down: ## Arrête l'environnement de dev
+down: ## Arrête tout (les données et les modèles sont conservés)
 	$(DEV) down
 
-logs: ## Affiche les logs du backend
-	$(DEV) logs -f backend
+logs: ## Logs du backend, du worker et du frontend
+	$(DEV) logs -f backend worker frontend
 
-front: ## Lance le frontend (Vite, hors Docker)
-	cd frontend && npm run dev
+worker-logs: ## Logs du worker (téléchargements de modèles)
+	$(DEV) logs -f worker
 
 test: ## Lance les tests du backend
 	$(DEV) exec backend pytest -q
@@ -39,4 +41,4 @@ prod-down: ## Arrête la production
 	$(PROD) down
 
 prod-logs: ## Affiche les logs de production
-	$(PROD) logs -f backend ollama
+	$(PROD) logs -f backend worker ollama

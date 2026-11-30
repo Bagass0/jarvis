@@ -1,9 +1,11 @@
 import { api } from './client';
 import type {
+  ActivationResult,
   AdminModel,
   Conversation,
   ConversationDetail,
   DefaultKind,
+  Download,
   InstalledModel,
   ModelCreatePayload,
   ModelsResponse,
@@ -45,6 +47,13 @@ export const setDefaultModel = (id: number, kind: DefaultKind) =>
   api<AdminModel>(`/admin/models/${id}/default`, { json: { kind } });
 export const refreshAdminModel = (id: number) =>
   api<AdminModel>(`/admin/models/${id}/refresh`, { method: 'POST' });
+export const pullAdminModel = (id: number) =>
+  api<Download>(`/admin/models/${id}/pull`, { method: 'POST' });
+
+// ---------------------------------------------------------------- admin : téléchargements
+export const fetchDownloads = () => api<Download[]>('/admin/downloads');
+export const cancelDownload = (id: number) =>
+  api<Download>(`/admin/downloads/${id}/cancel`, { method: 'POST' });
 
 // ---------------------------------------------------------------- admin : serveurs
 export const fetchProviders = () => api<Provider[]>('/admin/providers');
@@ -56,6 +65,10 @@ export const updateProvider = (
 ) => api<Provider>(`/admin/providers/${id}`, { method: 'PATCH', json: payload });
 export const deleteProvider = (id: number) =>
   api<void>(`/admin/providers/${id}`, { method: 'DELETE' });
+export const activateProvider = (id: number) =>
+  api<ActivationResult>(`/admin/providers/${id}/activate`, { method: 'POST' });
+export const pullMissingModels = (id: number) =>
+  api<Download[]>(`/admin/providers/${id}/pull-missing`, { method: 'POST' });
 export const fetchInstalledModels = (providerId: number) =>
   api<InstalledModel[]>(`/admin/providers/${providerId}/installed`);
 

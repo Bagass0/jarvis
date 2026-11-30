@@ -3,15 +3,12 @@
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import Enum, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
-
-
-def _enum(enum_cls: type[StrEnum]) -> Enum:
-    return Enum(enum_cls, native_enum=False, length=20, values_callable=lambda e: [m.value for m in e])
+from app.db.base import str_enum as _enum
 
 
 class ProviderKind(StrEnum):
@@ -27,8 +24,15 @@ class ModelCategory(StrEnum):
     EMBEDDING = "embedding"
 
 
+class ProviderConfigKey(StrEnum):
+    """Serveurs déclarés par la configuration (.env) plutôt que depuis l'interface."""
+
+    DOCKER = "docker"  # conteneur Ollama du docker-compose (OLLAMA_BASE_URL)
+    HOST = "host"  # Ollama installé sur la machine hôte, ex. le Mac (OLLAMA_HOST_URL)
+
+
 class Provider(TimestampMixin, Base):
-    """Un serveur d'inférence (ex : Ollama sur le Mac, Ollama sur un serveur GPU)."""
+    """Un serveur d'inférence (ex : Ollama dans Docker, Ollama sur le Mac, serveur GPU)."""
 
     __tablename__ = "llm_providers"
 
@@ -36,7 +40,12 @@ class Provider(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(100), unique=True)
     kind: Mapped[ProviderKind] = mapped_column(_enum(ProviderKind), default=ProviderKind.OLLAMA)
     base_url: Mapped[str] = mapped_column(String(500))
+    description: Mapped[str] = mapped_column(String(300), default="", server_default="")
     is_active: Mapped[bool] = mapped_column(default=True)
+    # Serveur principal : celui qu'utilise Jarvis (bouton « Utiliser ce serveur »)
+    is_primary: Mapped[bool] = mapped_column(default=False, server_default="false")
+    # Renseigné pour les serveurs gérés par la configuration : adresse synchronisée au démarrage
+    config_key: Mapped[ProviderConfigKey | None] = mapped_column(_enum(ProviderConfigKey), unique=True)
 
 
 class LLMModel(TimestampMixin, Base):

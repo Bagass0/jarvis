@@ -1,11 +1,14 @@
 """Logique métier autour des modèles : choix du modèle, réglages, modèles par défaut."""
 
+import asyncio
+from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.llm.provider import ModelInfo
+from app.llm.provider import ModelInfo, ProviderError
+from app.llm.registry import get_llm_provider
 from app.models.llm import LLMModel, ModelCategory, Provider
 from app.schemas.llm import DefaultKind, ModelParams
 
@@ -83,6 +86,23 @@ def chat_options(model: LLMModel) -> dict[str, Any]:
     # On ne transmet `think` qu'aux modèles qui savent raisonner (sinon Ollama renvoie une erreur).
     think = params.think if "thinking" in (model.capabilities or []) else None
     return {"options": options, "keep_alive": params.keep_alive, "think": think}
+
+
+InstalledMap = dict[int, dict[str, int] | None]  # provider_id -> {tag: taille} (None = injoignable)
+
+
+async def installed_by_provider(providers: Iterable[Provider]) -> InstalledMap:
+    """Modèles présents sur chaque serveur, interrogés en parallèle."""
+
+    async def fetch(provider: Provider) -> tuple[int, dict[str, int] | None]:
+        try:
+            installed = await get_llm_provider(provider).list_installed()
+        except ProviderError:
+            return provider.id, None
+        return provider.id, {m.tag: m.size_bytes for m in installed}
+
+    unique = {p.id: p for p in providers}.values()
+    return dict(await asyncio.gather(*(fetch(p) for p in unique)))
 
 
 def apply_model_info(model: LLMModel, info: ModelInfo) -> None:

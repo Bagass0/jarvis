@@ -30,10 +30,17 @@ class Settings(BaseSettings):
     superadmin_password: str = Field(min_length=8)
 
     # --- LLM ---
-    # Serveur Ollama créé au premier démarrage (ensuite géré depuis l'interface superAdmin)
-    ollama_base_url: str = "http://host.docker.internal:11434"
+    # Serveurs Ollama déclarés par la configuration (adresse resynchronisée à chaque démarrage).
+    # Le serveur utilisé se choisit dans l'interface (Administration › Serveurs).
+    ollama_base_url: str = "http://ollama:11434"  # conteneur Ollama du docker-compose
+    ollama_host_url: str | None = None  # Ollama installé sur la machine hôte (ex : le Mac, GPU)
+
     # Profil du catalogue de modèles à insérer au premier démarrage (voir app/catalog.yaml)
     catalog_profile: Literal["dev", "prod"] = "dev"
+
+    # --- Monitoring ---
+    monitoring_interval_seconds: int = 30  # fréquence des relevés (machine, serveurs Ollama)
+    monitoring_retention_days: int = 30  # durée de conservation des relevés
 
     # Origines autorisées (séparées par des virgules)
     cors_origins: str = "http://localhost:5173"

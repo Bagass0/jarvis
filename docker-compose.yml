@@ -1,0 +1,122 @@
+# =====================================================================
+#  Jarvis — environnement de DÉVELOPPEMENT : tout-en-un
+#
+#      docker compose up -d        (ou : make dev)
+#
+#  Lance : PostgreSQL/pgvector, Ollama, backend FastAPI, worker (téléchargements)
+#          et frontend Vite, avec rechargement automatique du code.
+#  Puis ouvrir http://localhost:5173  (port réglable : FRONTEND_PORT)
+#
+#  Le serveur Ollama utilisé (conteneur Docker ou application Ollama du Mac, avec GPU) et le
+#  téléchargement des modèles se gèrent dans l'interface : Administration › Serveurs.
+#
+#  Aucun fichier .env n'est obligatoire : des valeurs de dev sont fournies par défaut.
+#  Pour les personnaliser : cp .env.example .env
+# =====================================================================
+name: jarvis-dev
+
+x-postgres-env: &postgres-env
+  POSTGRES_USER: ${POSTGRES_USER:-jarvis}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jarvis_dev_password}
+  POSTGRES_DB: ${POSTGRES_DB:-jarvis}
+
+# Configuration commune au backend et au worker
+x-app-env: &app-env
+  <<: *postgres-env
+  JARVIS_ENV: dev
+  CATALOG_PROFILE: dev
+  POSTGRES_HOST: db
+  JWT_SECRET: ${JWT_SECRET:-dev-only-secret-ne-pas-utiliser-en-production-0123456789}
+  SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-admin@jarvis.local}
+  SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-jarvis-admin}
+  # Les deux serveurs proposés dans Administration › Serveurs :
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434} # « Ollama Docker »
+  OLLAMA_HOST_URL: ${OLLAMA_HOST_URL:-http://host.docker.internal:11434} # « Ollama Mac (GPU) »
+  CORS_ORIGINS: http://localhost:${FRONTEND_PORT:-5173}
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment: *postgres-env
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Serveur « Ollama Docker ». Inactif tant qu'aucun modèle n'y est chargé (peu de mémoire).
+  # Sur Mac il n'a pas accès au GPU : préférer « Ollama Mac (GPU) » dans l'interface.
+  ollama:
+    image: ollama/ollama:latest
+    environment:
+      OLLAMA_KEEP_ALIVE: 10m
+      OLLAMA_MAX_LOADED_MODELS: 1 # un seul gros modèle en mémoire à la fois
+    volumes:
+      - ollama_models:/root/.ollama # modèles conservés entre les redémarrages
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  backend:
+    build:
+      context: ./backend
+      target: dev
+    environment: *app-env
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - ./backend:/app # code monté : rechargement automatique à chaque sauvegarde
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # = le Mac, pour joindre « Ollama Mac (GPU) »
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      db:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+        required: false
+
+  # Exécute les tâches de fond (téléchargements de modèles) : elles continuent même si la
+  # page est fermée. Après une modification de son code : docker compose restart worker
+  worker:
+    build:
+      context: ./backend
+      target: dev
+    command: ["python", "-m", "app.worker"]
+    environment: *app-env
+    volumes:
+      - ./backend:/app
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy # migrations appliquées
+
+  frontend:
+    build:
+      context: ./frontend
+      target: dev
+    environment:
+      API_PROXY_TARGET: http://backend:8000
+    ports:
+      - "${FRONTEND_PORT:-5173}:5173"
+    volumes:
+      - ./frontend:/app # code monté : rechargement automatique (HMR)
+      - /app/node_modules # dépendances propres au conteneur (Linux), pas celles du Mac
+    depends_on:
+      - backend
+
+volumes:
+  db_data:
+  ollama_models:

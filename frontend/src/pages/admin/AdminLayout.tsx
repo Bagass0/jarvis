@@ -18,6 +18,7 @@ export default function AdminLayout() {
       ? [
           { to: '/admin/models', label: 'Modèles' },
           { to: '/admin/providers', label: 'Serveurs' },
+          { to: '/admin/monitoring', label: 'Monitoring' },
         ]
       : []),
     { to: '/admin/users', label: 'Utilisateurs' },
@@ -28,7 +29,7 @@ export default function AdminLayout() {
     <Box sx={{ flex: 1, overflowY: 'auto' }}>
       <Box sx={{ borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>
         <Container maxWidth="lg">
-          <Tabs value={current} variant="scrollable" allowScrollButtonsMobile>
+          <Tabs value={current} variant="scrollable" scrollButtons={false}>
             {tabs.map((tab) => (
               <Tab key={tab.to} value={tab.to} label={tab.label} component={Link} to={tab.to} />
             ))}

@@ -1,6 +1,8 @@
 """Implémentation Ollama, via la bibliothèque Python officielle `ollama`."""
 
+import time
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Any
 
 import httpx
@@ -11,11 +13,17 @@ from app.llm.provider import (
     ChatMessage,
     InstalledModel,
     LLMProvider,
+    LoadedModel,
     ModelInfo,
     ProviderError,
     ProviderHealth,
     PullProgress,
 )
+
+
+def _ns_to_ms(value: int | None) -> float | None:
+    """Ollama donne ses durées en nanosecondes."""
+    return value / 1_000_000 if value else None
 
 
 class OllamaProvider(LLMProvider):
@@ -37,11 +45,29 @@ class OllamaProvider(LLMProvider):
     async def health(self) -> ProviderHealth:
         try:
             async with httpx.AsyncClient(timeout=3) as client:
+                start = time.perf_counter()
                 response = await client.get(f"{self.base_url}/api/version")
+                latency_ms = (time.perf_counter() - start) * 1000
                 response.raise_for_status()
-                return ProviderHealth(online=True, version=response.json().get("version"))
+                return ProviderHealth(
+                    online=True, version=response.json().get("version"), latency_ms=latency_ms
+                )
         except httpx.HTTPError as exc:
             return ProviderHealth(online=False, error=str(exc) or exc.__class__.__name__)
+
+    async def running_models(self) -> list[LoadedModel]:
+        try:
+            response = await self._client.ps()
+        except self._ERRORS as exc:
+            raise self._error(exc) from exc
+        return [
+            LoadedModel(
+                tag=m.model or "",
+                size_bytes=int(m.size or 0),
+                vram_bytes=int(getattr(m, "size_vram", 0) or 0),
+            )
+            for m in response.models
+        ]
 
     async def list_installed(self) -> list[InstalledModel]:
         try:
@@ -77,12 +103,15 @@ class OllamaProvider(LLMProvider):
 
     async def pull(self, tag: str) -> AsyncIterator[PullProgress]:
         try:
-            async for progress in await self._client.pull(tag, stream=True):
-                yield PullProgress(
-                    status=progress.status or "",
-                    completed=progress.completed,
-                    total=progress.total,
-                )
+            # aclosing : si l'appelant s'arrête (annulation), la connexion à Ollama est fermée
+            # aussitôt, ce qui interrompt le téléchargement côté serveur.
+            async with aclosing(await self._client.pull(tag, stream=True)) as stream:
+                async for progress in stream:
+                    yield PullProgress(
+                        status=progress.status or "",
+                        completed=progress.completed,
+                        total=progress.total,
+                    )
         except self._ERRORS as exc:
             raise self._error(exc, tag) from exc
 
@@ -116,11 +145,17 @@ class OllamaProvider(LLMProvider):
             )
             async for part in stream:
                 message = part.message
-                yield ChatChunk(
+                chunk = ChatChunk(
                     content=message.content or "",
                     thinking=getattr(message, "thinking", None) or "",
                     done=bool(part.done),
                 )
+                if part.done:
+                    chunk.prompt_tokens = getattr(part, "prompt_eval_count", None)
+                    chunk.completion_tokens = getattr(part, "eval_count", None)
+                    chunk.eval_ms = _ns_to_ms(getattr(part, "eval_duration", None))
+                    chunk.load_ms = _ns_to_ms(getattr(part, "load_duration", None))
+                yield chunk
         except self._ERRORS as exc:
             raise self._error(exc, tag) from exc
 

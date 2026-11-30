@@ -19,6 +19,16 @@ class ProviderHealth:
     online: bool
     version: str | None = None
     error: str | None = None
+    latency_ms: float | None = None  # temps de réponse du serveur
+
+
+@dataclass
+class LoadedModel:
+    """Modèle actuellement chargé en mémoire par le serveur."""
+
+    tag: str
+    size_bytes: int  # mémoire totale occupée
+    vram_bytes: int  # part en mémoire GPU (0 = tout sur le processeur)
 
 
 @dataclass
@@ -49,6 +59,11 @@ class ChatChunk:
     content: str = ""
     thinking: str = ""
     done: bool = False
+    # Statistiques fournies avec le dernier morceau (done=True)
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    eval_ms: float | None = None  # durée de génération des tokens de réponse
+    load_ms: float | None = None  # durée de chargement du modèle
 
 
 ChatMessage = dict[str, Any]  # {"role": "user" | "assistant" | "system", "content": "..."}
@@ -60,6 +75,9 @@ class LLMProvider(ABC):
 
     @abstractmethod
     async def list_installed(self) -> list[InstalledModel]: ...
+
+    @abstractmethod
+    async def running_models(self) -> list[LoadedModel]: ...
 
     @abstractmethod
     async def show(self, tag: str) -> ModelInfo: ...

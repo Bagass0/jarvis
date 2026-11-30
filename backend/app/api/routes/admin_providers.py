@@ -1,4 +1,4 @@
-"""Administration des serveurs LLM (superAdmin). Plusieurs serveurs = scalabilité."""
+"""Administration des serveurs LLM (superAdmin) : état, bascule du serveur principal, ajout."""
 
 import asyncio
 
@@ -7,25 +7,25 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import DbSession, SuperAdminUser
-from app.llm.provider import ProviderError
 from app.llm.registry import get_llm_provider
 from app.models.llm import LLMModel, Provider
-from app.schemas.llm import InstalledModelOut, ProviderCreate, ProviderOut, ProviderUpdate
+from app.schemas.llm import (
+    ActivationOut,
+    DownloadOut,
+    InstalledModelOut,
+    ProviderCreate,
+    ProviderOut,
+    ProviderUpdate,
+)
+from app.services.jobs import enqueue_pull, to_download_out
+from app.services.providers import (
+    ProviderOfflineError,
+    activate_provider,
+    enabled_models_by_provider,
+    provider_status,
+)
 
 router = APIRouter(prefix="/admin/providers", tags=["admin: serveurs"])
-
-
-async def _with_status(provider: Provider) -> ProviderOut:
-    out = ProviderOut.model_validate(provider)
-    client = get_llm_provider(provider)
-    health = await client.health()
-    out.online, out.version, out.error = health.online, health.version, health.error
-    if health.online:
-        try:
-            out.installed_count = len(await client.list_installed())
-        except ProviderError:
-            pass
-    return out
 
 
 async def _get_provider(db: DbSession, provider_id: int) -> Provider:
@@ -35,15 +35,25 @@ async def _get_provider(db: DbSession, provider_id: int) -> Provider:
     return provider
 
 
+async def _status(db: DbSession, provider: Provider) -> ProviderOut:
+    models = (await enabled_models_by_provider(db)).get(provider.id, [])
+    return await provider_status(provider, models)
+
+
 @router.get("", response_model=list[ProviderOut])
 async def list_providers(db: DbSession, _: SuperAdminUser) -> list[ProviderOut]:
-    providers = (await db.scalars(select(Provider).order_by(Provider.id))).all()
-    return list(await asyncio.gather(*(_with_status(p) for p in providers)))
+    providers = (
+        await db.scalars(select(Provider).order_by(Provider.is_primary.desc(), Provider.id))
+    ).all()
+    models = await enabled_models_by_provider(db)
+    return list(
+        await asyncio.gather(*(provider_status(p, models.get(p.id, [])) for p in providers))
+    )
 
 
 @router.post("", response_model=ProviderOut, status_code=status.HTTP_201_CREATED)
 async def create_provider(payload: ProviderCreate, db: DbSession, _: SuperAdminUser) -> ProviderOut:
-    provider = Provider(**payload.model_dump())
+    provider = Provider(**payload.model_dump(), description="")
     provider.base_url = provider.base_url.rstrip("/")
     db.add(provider)
     try:
@@ -51,7 +61,7 @@ async def create_provider(payload: ProviderCreate, db: DbSession, _: SuperAdminU
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "Ce nom de serveur existe déjà.") from exc
-    return await _with_status(provider)
+    return await _status(db, provider)
 
 
 @router.patch("/{provider_id}", response_model=ProviderOut)
@@ -59,19 +69,42 @@ async def update_provider(
     provider_id: int, payload: ProviderUpdate, db: DbSession, _: SuperAdminUser
 ) -> ProviderOut:
     provider = await _get_provider(db, provider_id)
-    for field, value in payload.model_dump(exclude_unset=True, exclude_none=True).items():
-        setattr(provider, field, value.rstrip("/") if field == "base_url" else value)
+    data = payload.model_dump(exclude_unset=True, exclude_none=True)
+    if "base_url" in data:
+        data["base_url"] = data["base_url"].rstrip("/")
+        if provider.config_key and data["base_url"] != provider.base_url:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "L'adresse de ce serveur est définie par la configuration (.env).",
+            )
+    if data.get("is_active") is False and provider.is_primary:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "C'est le serveur utilisé par Jarvis : bascule d'abord sur un autre serveur.",
+        )
+    for field, value in data.items():
+        setattr(provider, field, value)
     try:
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "Ce nom de serveur existe déjà.") from exc
-    return await _with_status(provider)
+    return await _status(db, provider)
 
 
 @router.delete("/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_provider(provider_id: int, db: DbSession, _: SuperAdminUser) -> Response:
     provider = await _get_provider(db, provider_id)
+    if provider.config_key:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Ce serveur est défini par la configuration : désactive-le plutôt.",
+        )
+    if provider.is_primary:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "C'est le serveur utilisé par Jarvis : bascule d'abord sur un autre serveur.",
+        )
     count = await db.scalar(
         select(func.count()).select_from(LLMModel).where(LLMModel.provider_id == provider.id)
     )
@@ -83,6 +116,29 @@ async def delete_provider(provider_id: int, db: DbSession, _: SuperAdminUser) ->
     await db.delete(provider)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{provider_id}/activate", response_model=ActivationOut)
+async def activate(provider_id: int, db: DbSession, _: SuperAdminUser) -> ActivationOut:
+    """Bascule : Jarvis utilise désormais ce serveur, et y rattache les modèles."""
+    provider = await _get_provider(db, provider_id)
+    try:
+        moved = await activate_provider(db, provider)
+    except ProviderOfflineError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return ActivationOut(provider=await _status(db, provider), moved=moved)
+
+
+@router.post("/{provider_id}/pull-missing", response_model=list[DownloadOut])
+async def pull_missing(provider_id: int, db: DbSession, _: SuperAdminUser) -> list[DownloadOut]:
+    """Lance en arrière-plan le téléchargement des modèles activés absents de ce serveur."""
+    provider = await _get_provider(db, provider_id)
+    out = await _status(db, provider)
+    if out.missing_models is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"« {provider.name} » est injoignable.")
+    jobs = [await enqueue_pull(db, provider.id, m.tag, m.id) for m in out.missing_models]
+    await db.commit()
+    return await to_download_out(db, jobs)
 
 
 @router.get("/{provider_id}/installed", response_model=list[InstalledModelOut])

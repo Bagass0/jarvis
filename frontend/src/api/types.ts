@@ -27,6 +27,7 @@ export interface ChatModel {
   category: ModelCategory;
   capabilities: string[];
   context_length: number | null;
+  installed: boolean | null; // téléchargé sur son serveur ? (null = serveur injoignable)
 }
 
 export interface ModelsResponse {
@@ -51,7 +52,6 @@ export interface AdminModel extends ChatModel {
   is_default_strong: boolean;
   is_default_fast: boolean;
   is_default_embedding: boolean;
-  installed: boolean | null;
   size_bytes: number | null;
 }
 
@@ -71,17 +71,49 @@ export type ModelUpdatePayload = Partial<
 
 export type DefaultKind = 'strong' | 'fast' | 'embedding';
 
+export interface MissingModel {
+  id: number;
+  tag: string;
+  display_name: string;
+}
+
 export interface Provider {
   id: number;
   name: string;
   kind: 'ollama';
   base_url: string;
+  description: string;
   is_active: boolean;
+  is_primary: boolean; // serveur utilisé par Jarvis
+  config_key: 'docker' | 'host' | null; // non null = géré par la configuration (.env)
   created_at: string;
   online: boolean | null;
   version: string | null;
   error: string | null;
   installed_count: number | null;
+  missing_models: MissingModel[] | null; // modèles activés pas encore téléchargés
+}
+
+export interface ActivationResult {
+  provider: Provider;
+  moved: number;
+}
+
+export type DownloadStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+
+export interface Download {
+  id: number;
+  status: DownloadStatus;
+  provider_id: number;
+  provider_name: string;
+  tag: string;
+  model_id: number | null;
+  step: string;
+  completed: number | null;
+  total: number | null;
+  error: string | null;
+  created_at: string;
+  finished_at: string | null;
 }
 
 export interface InstalledModel {
@@ -117,9 +149,4 @@ export type ChatEvent =
   | { type: 'thinking'; content: string }
   | { type: 'token'; content: string }
   | { type: 'done'; message_id: number }
-  | { type: 'error'; message: string };
-
-export type PullEvent =
-  | { type: 'progress'; status: string; completed: number | null; total: number | null }
-  | { type: 'done' }
   | { type: 'error'; message: string };

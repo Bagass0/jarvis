@@ -11,7 +11,7 @@ modèles de langage (LLM) gratuits et téléchargeables, exécutés sur ta propr
 ## Sommaire
 
 - [Fonctionnalités](#fonctionnalités)
-- [Démarrage rapide (dev, sur Mac)](#démarrage-rapide-dev-sur-mac)
+- [Démarrage rapide](#démarrage-rapide) · [Mode GPU sur Mac](#sur-mac--le-mode-gpu-fortement-recommandé)
 - [Utiliser Jarvis](#utiliser-jarvis)
 - [Les modèles](#les-modèles)
 - [Rôles et comptes](#rôles-et-comptes)
@@ -32,60 +32,82 @@ modèles de langage (LLM) gratuits et téléchargeables, exécutés sur ta propr
 | 💡 **Raisonnement visible** des modèles « thinking » (bloc dépliable) | ✅ |
 | 🗂️ **Historique des conversations** par utilisateur | ✅ |
 | 🛠️ **Interface superAdmin** : ajouter, télécharger, régler et activer des modèles sans toucher au code | ✅ |
-| 🖥️ **Plusieurs serveurs Ollama** (ex. : le Mac + un serveur GPU) | ✅ |
+| 🔀 **Bascule de serveur en un clic** : Ollama dans Docker ou Ollama du Mac (GPU) | ✅ |
+| ⬇️ **Téléchargement des modèles en arrière-plan**, qui continue même si la page est fermée | ✅ |
+| 🖥️ **Plusieurs serveurs Ollama** (ex. : le Mac + un PC avec une bonne carte graphique) | ✅ |
 | 👥 **Comptes et rôles** (utilisateur, admin, superAdmin) | ✅ |
 | 🌓 Thème clair / sombre, interface responsive (mobile) | ✅ |
 | 📁 **Dossiers et fichiers de contexte** (RAG : Jarvis répond à partir de tes documents) | 🔜 Phase 2 |
 
 ---
 
-## Démarrage rapide (dev, sur Mac)
+## Démarrage rapide
 
-En développement, **Ollama tourne directement sur le Mac** (pour profiter du GPU Apple), alors que
-le **backend et la base de données tournent dans Docker**. Le frontend est lancé avec Vite.
-Pourquoi ce découpage ? → voir [tech.md › Docker : dev vs prod](tech.md#8-docker--dev-vs-prod).
-
-### 1. Prérequis
-
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-- [Node.js 24](https://nodejs.org/) (pour le frontend)
-- **Ollama**, installé sur le Mac :
-  ```bash
-  brew install ollama        # ou télécharger l'application sur https://ollama.com/download
-  ollama serve               # inutile si tu utilises l'application (elle le lance toute seule)
-  ```
-
-### 2. Télécharger les modèles par défaut (~11 Go)
+**Seul prérequis : [Docker Desktop](https://www.docker.com/products/docker-desktop/).**
+Tout le reste (base de données, Ollama, backend, worker, frontend) est fourni par le projet.
 
 ```bash
-ollama pull qwen3.5:9b            # « Fort »     — 6,6 Go
-ollama pull qwen3.5:4b            # « Rapide »   — 3,3 Go
-ollama pull qwen3-embedding:0.6b  # Embeddings   — 0,6 Go (servira au RAG)
+git clone <ce dépôt> jarvis && cd jarvis
+docker compose up -d          # ou : make dev
 ```
 
-> Tu peux aussi les télécharger plus tard depuis l'interface : **Administration › Modèles ›
-> Télécharger**.
+1. Ouvre **http://localhost:5173** et connecte-toi :
 
-### 3. Configurer et lancer
+   | Email | Mot de passe |
+   |---|---|
+   | `admin@jarvis.local` | `jarvis-admin` |
 
-```bash
-cp .env.example .env                    # puis remplacer JWT_SECRET par : openssl rand -hex 32
-make dev                                # backend + base de données (Docker)
-cd frontend && npm install && cd ..     # première fois uniquement
-make front                              # interface web (Vite)
-```
+2. Va dans **Administration › Serveurs** :
+   - choisis le **serveur utilisé par Jarvis** (sur Mac, voir [le mode GPU](#sur-mac--le-mode-gpu-fortement-recommandé)) ;
+   - clique sur **Les télécharger** pour récupérer les modèles par défaut (~11 Go la première
+     fois). Le téléchargement se fait en arrière-plan : tu peux fermer la page.
+3. Le chat est prêt dès que les modèles sont téléchargés.
 
-Ouvre l'adresse affichée par Vite (par défaut **http://localhost:5173**) et connecte-toi avec le
-superAdmin défini dans `.env` :
+Pour arrêter : `docker compose down` (ou `make down`). Les conversations et les modèles sont
+conservés.
 
-| Email | Mot de passe |
-|---|---|
-| `admin@jarvis.local` | `jarvis-admin` |
+Aucun fichier de configuration n'est nécessaire. Pour changer un port ou un mot de passe :
+`cp .env.example .env`, puis décommente les lignes voulues.
 
 > ⚠️ Le superAdmin est créé **au premier démarrage uniquement**. Changer `SUPERADMIN_PASSWORD`
 > ensuite n'a pas d'effet : change le mot de passe depuis l'interface.
 
 Documentation interactive de l'API (dev uniquement) : **http://localhost:8000/api/docs**
+
+### Sur Mac : le mode GPU (fortement recommandé)
+
+Dans Docker, **Ollama n'a pas accès au GPU d'un Mac** : Docker y tourne dans une machine virtuelle
+Linux qui ne voit pas la puce graphique d'Apple
+([explication détaillée](tech.md#81-le-problème-du-gpu-sur-mac)). Les modèles tournent alors sur le
+processeur, ce qui est **très lent**. Mesures sur un Mac M2 :
+
+| | Ollama dans Docker (CPU) | Ollama installé sur le Mac (GPU) |
+|---|---|---|
+| Petit modèle 0,8 B | ~5 tokens/s (mesuré) | très rapide |
+| « Rapide » 4 B | ~1 à 1,5 tokens/s (estimé) | ~25 tokens/s |
+| « Fort » 9 B | < 1 token/s (estimé) : inutilisable | ~12 à 18 tokens/s |
+
+Jarvis propose donc deux serveurs, et **le choix se fait dans l'interface**
+(Administration › Serveurs) :
+
+| Serveur | Où tourne Ollama | Sur Mac |
+|---|---|---|
+| **Ollama Docker** | dans un conteneur, fourni par le projet | marche tout de suite, mais lent |
+| **Ollama Mac (GPU)** | l'application Ollama installée sur le Mac | rapide, à installer une fois |
+
+Pour passer en mode GPU :
+
+1. Installe [Ollama pour Mac](https://ollama.com/download) et ouvre-le (icône de lama dans la barre
+   de menu). C'est la seule installation en plus de Docker Desktop.
+2. Dans **Administration › Serveurs**, clique sur **Actualiser** : « Ollama Mac (GPU) » passe
+   « En ligne ».
+3. Clique dessus pour basculer, puis sur **Les télécharger**.
+
+Tu peux revenir sur « Ollama Docker » à tout moment, de la même façon. Les modèles déjà téléchargés
+sur un serveur y restent.
+
+> 🐧 Sur un PC Linux avec GPU NVIDIA, et en production, Ollama dans Docker utilise bien le GPU :
+> « Ollama Docker » est alors le bon choix.
 
 ---
 
@@ -194,10 +216,10 @@ exposé** : Ollama, l'API et la base de données restent sur le réseau Docker i
 
 | Commande | Effet |
 |---|---|
-| `make dev` | Lance backend + BDD (Docker, rechargement automatique du code) |
-| `make front` | Lance le frontend (Vite) |
-| `make logs` | Logs du backend |
-| `make down` | Arrête l'environnement de dev |
+| `make dev` (= `docker compose up -d --build`) | Lance tout : BDD, Ollama, backend, worker, frontend (rechargement automatique du code) |
+| `make logs` | Logs du backend, du worker et du frontend |
+| `make worker-logs` | Logs des téléchargements de modèles |
+| `make down` | Arrête tout (données et modèles conservés) |
 | `make test` | Tests du backend |
 | `make migration m="..."` | Crée une migration de base de données après modification d'un modèle |
 | `make shell-db` | Terminal SQL sur la base |
@@ -210,12 +232,15 @@ exposé** : Ollama, l'API et la base de données restent sur le réseau Docker i
 
 | Symptôme | Solution |
 |---|---|
-| « Serveur Ollama injoignable » | Vérifie qu'Ollama tourne sur le Mac : `curl http://localhost:11434/api/version`. Lance l'appli Ollama ou `ollama serve`. |
-| « Modèle introuvable sur le serveur Ollama » | Le modèle n'est pas téléchargé : bouton **Télécharger** dans Administration › Modèles, ou `ollama pull <tag>`. |
-| Réponses très lentes, Mac qui rame | Modèle trop gros pour la RAM disponible. Utilise **Rapide**, ferme les applis lourdes, et limite la mémoire de Docker Desktop (Settings › Resources › Memory → **4 Go** suffisent pour Jarvis). |
-| Le port 5173 est déjà pris | Vite choisit automatiquement le port libre suivant : utilise l'adresse affichée dans le terminal. |
-| Port 5432 déjà utilisé (Postgres local) | Change `DB_PORT` dans `.env` (ex. : `5433`). |
-| Repartir d'une base vide | `docker compose -f docker-compose.dev.yml down -v` puis `make dev` (⚠️ efface toutes les données de dev). |
+| « Serveur Ollama injoignable » | « Ollama Docker » : `docker compose ps` doit montrer `ollama` en marche. « Ollama Mac (GPU) » : l'application Ollama doit être ouverte. Puis **Actualiser** dans Administration › Serveurs. |
+| « … n'est pas encore téléchargé » dans le chat | Administration › Serveurs › **Les télécharger** (la progression s'affiche sur la même page). |
+| « Ollama Mac (GPU) » reste « Hors ligne » | L'application Ollama n'est pas ouverte sur le Mac (icône de lama absente de la barre de menu). |
+| Réponses extrêmement lentes sur Mac | C'est le processeur dans Docker : bascule sur « Ollama Mac (GPU) » ([mode GPU](#sur-mac--le-mode-gpu-fortement-recommandé)). |
+| Un téléchargement semble bloqué | `make worker-logs` affiche sa progression. S'il a été interrompu, relance-le : il reprend là où il s'était arrêté. |
+| Conteneur `ollama` qui redémarre ou s'arrête pendant une réponse | Mémoire insuffisante pour le modèle (mode Docker). Augmente la mémoire de Docker Desktop (Settings › Resources › Memory : 12 Go pour le modèle « Fort »), ou utilise le mode GPU. |
+| Mac qui rame en mode GPU | Le modèle prend trop de RAM : utilise **Rapide**, ferme les applis lourdes, et baisse la mémoire de Docker Desktop à **4 Go** (les modèles tournent alors hors de Docker). |
+| « port is already allocated » | Un port est déjà pris par une autre application : choisis-en un autre dans `.env` (`FRONTEND_PORT=5175`, `BACKEND_PORT`, `DB_PORT`). |
+| Repartir de zéro | `docker compose down -v` puis `make dev`. ⚠️ Efface toutes les données de dev **et les modèles téléchargés** dans Docker. |
 
 ---
 

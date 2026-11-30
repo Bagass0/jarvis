@@ -3,7 +3,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models.llm import ModelCategory, ProviderKind
+from app.models.job import JobStatus
+from app.models.llm import ModelCategory, ProviderConfigKey, ProviderKind
 
 TAG_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._\-/:]*$"
 
@@ -29,6 +30,7 @@ class ChatModelOut(BaseModel):
     category: ModelCategory
     capabilities: list[str]
     context_length: int | None
+    installed: bool | None = None  # téléchargé sur son serveur ? (None = serveur injoignable)
 
 
 class ModelsOut(BaseModel):
@@ -46,7 +48,6 @@ class AdminModelOut(ChatModelOut):
     is_default_strong: bool
     is_default_fast: bool
     is_default_embedding: bool
-    installed: bool | None = None  # None = serveur injoignable
     size_bytes: int | None = None
 
 
@@ -78,6 +79,12 @@ class SetDefaultIn(BaseModel):
     kind: DefaultKind
 
 
+class MissingModelOut(BaseModel):
+    id: int
+    tag: str
+    display_name: str
+
+
 class ProviderOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -85,12 +92,37 @@ class ProviderOut(BaseModel):
     name: str
     kind: ProviderKind
     base_url: str
+    description: str
     is_active: bool
+    is_primary: bool
+    config_key: ProviderConfigKey | None  # renseigné = géré par la configuration (.env)
     created_at: datetime
     online: bool | None = None
     version: str | None = None
     error: str | None = None
     installed_count: int | None = None
+    # Modèles activés rattachés à ce serveur mais pas encore téléchargés (None = injoignable)
+    missing_models: list[MissingModelOut] | None = None
+
+
+class ActivationOut(BaseModel):
+    provider: ProviderOut
+    moved: int  # nombre de modèles rattachés au nouveau serveur
+
+
+class DownloadOut(BaseModel):
+    id: int
+    status: JobStatus
+    provider_id: int
+    provider_name: str
+    tag: str
+    model_id: int | None
+    step: str  # étape en cours, telle qu'annoncée par Ollama
+    completed: int | None
+    total: int | None
+    error: str | None
+    created_at: datetime
+    finished_at: datetime | None
 
 
 class ProviderCreate(BaseModel):

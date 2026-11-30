@@ -1,11 +1,31 @@
 """Importe tous les modèles pour qu'Alembic les détecte."""
 
 from app.models.conversation import Conversation, Message, MessageRole
-from app.models.llm import LLMModel, ModelCategory, Provider, ProviderKind
+from app.models.job import ACTIVE_STATUSES, Job, JobKind, JobStatus
+from app.models.monitoring import (
+    EventLevel,
+    LLMRequest,
+    MonitoringEvent,
+    ProviderSample,
+    RequestStatus,
+    SystemSample,
+)
+from app.models.llm import LLMModel, ModelCategory, Provider, ProviderConfigKey, ProviderKind
 from app.models.user import ROLE_LEVEL, User, UserRole
 
 __all__ = [
+    "ACTIVE_STATUSES",
     "ROLE_LEVEL",
+    "Job",
+    "JobKind",
+    "JobStatus",
+    "ProviderConfigKey",
+    "EventLevel",
+    "LLMRequest",
+    "MonitoringEvent",
+    "ProviderSample",
+    "RequestStatus",
+    "SystemSample",
     "Conversation",
     "LLMModel",
     "Message",

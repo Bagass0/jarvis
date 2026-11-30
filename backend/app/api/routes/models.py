@@ -6,6 +6,7 @@ from sqlalchemy import select
 from app.api.deps import CurrentUser, DbSession
 from app.models.llm import LLMModel, ModelCategory, Provider
 from app.schemas.llm import ChatModelOut, ModelsOut
+from app.services.llm_service import installed_by_provider
 
 router = APIRouter(prefix="/models", tags=["models"])
 
@@ -24,8 +25,17 @@ async def list_chat_models(db: DbSession, _: CurrentUser) -> ModelsOut:
             .order_by(LLMModel.display_name)
         )
     ).all()
+    # Indique si chaque modèle est réellement téléchargé (le chat prévient sinon).
+    installed = await installed_by_provider(m.provider for m in models)
+
+    def to_out(model: LLMModel) -> ChatModelOut:
+        out = ChatModelOut.model_validate(model)
+        on_server = installed.get(model.provider_id)
+        out.installed = None if on_server is None else model.tag in on_server
+        return out
+
     return ModelsOut(
-        models=[ChatModelOut.model_validate(m) for m in models],
+        models=[to_out(m) for m in models],
         default_strong_id=next((m.id for m in models if m.is_default_strong), None),
         default_fast_id=next((m.id for m in models if m.is_default_fast), None),
     )

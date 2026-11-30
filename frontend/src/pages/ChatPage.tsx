@@ -1,6 +1,7 @@
 import MenuRoundedIcon from '@mui/icons-material/MenuRounded';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
 import Container from '@mui/material/Container';
 import Drawer from '@mui/material/Drawer';
@@ -11,7 +12,7 @@ import { useTheme } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router';
+import { Link as RouterLink, useNavigate, useParams } from 'react-router';
 
 import { streamSSE } from '../api/client';
 import { createConversation, fetchConversation, fetchModels } from '../api/endpoints';
@@ -21,7 +22,7 @@ import ConversationSidebar from '../components/chat/ConversationSidebar';
 import MessageBubble, { type DisplayMessage } from '../components/chat/MessageBubble';
 import ModelSelector from '../components/chat/ModelSelector';
 import JarvisLogo from '../components/layout/JarvisLogo';
-import { useAuthStore } from '../stores/auth';
+import { hasRole, useAuthStore } from '../stores/auth';
 import { errorMessage } from '../stores/notify';
 
 /** Réponse en cours de génération (affichée avant d'être relue depuis le serveur). */
@@ -168,6 +169,13 @@ export default function ChatPage() {
 
   // ---------------------------------------------------------------- rendu
   const noModel = modelsQuery.isSuccess && models?.models.length === 0;
+  const effectiveModel = models?.models.find((m) => m.id === effectiveModelId);
+  const isSuperAdmin = hasRole(user, 'superadmin');
+  const manageButton = isSuperAdmin ? (
+    <Button component={RouterLink} to="/admin/providers" color="inherit" size="small">
+      Gérer
+    </Button>
+  ) : undefined;
   const title = activeId !== null ? (conversationQuery.data?.title ?? '…') : 'Nouvelle conversation';
   const empty = items.length === 0 && !conversationQuery.isLoading;
 
@@ -258,6 +266,17 @@ export default function ChatPage() {
         {/* Saisie */}
         <Box sx={{ px: 2, pb: 2, pt: 1 }}>
           <Container maxWidth="md" disableGutters>
+            {effectiveModel?.installed === false && (
+              <Alert severity="warning" sx={{ mb: 1 }} action={manageButton}>
+                « {effectiveModel.display_name} » n'est pas encore téléchargé sur le serveur
+                {isSuperAdmin ? '.' : ' : un administrateur doit l’installer.'}
+              </Alert>
+            )}
+            {effectiveModel?.installed === null && (
+              <Alert severity="error" sx={{ mb: 1 }} action={manageButton}>
+                Le serveur de « {effectiveModel.display_name} » est injoignable.
+              </Alert>
+            )}
             {noModel && (
               <Alert severity="warning" sx={{ mb: 1 }}>
                 Aucun modèle n'est disponible. Un superAdmin doit en activer un dans

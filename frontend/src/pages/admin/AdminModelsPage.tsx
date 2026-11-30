@@ -33,27 +33,24 @@ import Typography from '@mui/material/Typography';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 
-import { streamSSE } from '../../api/client';
 import {
   deleteAdminModel,
   fetchAdminModels,
   fetchProviders,
+  pullAdminModel,
   refreshAdminModel,
   setDefaultModel,
   updateAdminModel,
 } from '../../api/endpoints';
-import type { AdminModel, DefaultKind, PullEvent } from '../../api/types';
+import type { AdminModel, DefaultKind, Download } from '../../api/types';
+import { downloadPercent, isActiveDownload, useDownloads } from '../../api/useDownloads';
+import DownloadList from '../../components/admin/DownloadList';
 import ModelFormDialog from '../../components/admin/ModelFormDialog';
 import PageHeader from '../../components/admin/PageHeader';
 import CapabilityIcons from '../../components/chat/CapabilityIcons';
 import ConfirmDialog from '../../components/common/ConfirmDialog';
 import { errorMessage, useNotify } from '../../stores/notify';
 import { formatBytes, formatContext } from '../../utils/format';
-
-interface PullState {
-  status: string;
-  percent: number | null;
-}
 
 const CATEGORY_LABEL = { chat: 'Chat', code: 'Code', vision: 'Vision', embedding: 'Embeddings' };
 
@@ -70,7 +67,11 @@ export default function AdminModelsPage() {
   const [menu, setMenu] = useState<{ anchor: HTMLElement; model: AdminModel } | null>(null);
   const [toDelete, setToDelete] = useState<AdminModel | null>(null);
   const [deleteFiles, setDeleteFiles] = useState(false);
-  const [pulls, setPulls] = useState<Record<number, PullState>>({});
+  const downloadsQuery = useDownloads();
+  const downloads = downloadsQuery.data ?? [];
+  // Téléchargement en cours pour un modèle (même serveur, même tag)
+  const activeDownload = (m: AdminModel): Download | undefined =>
+    downloads.find((d) => isActiveDownload(d) && d.provider_id === m.provider_id && d.tag === m.tag);
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['admin', 'models'] });
@@ -109,28 +110,15 @@ export default function AdminModelsPage() {
     onError,
   });
 
-  /** Téléchargement avec progression en direct (flux SSE). */
-  async function pull(model: AdminModel) {
-    setPulls((p) => ({ ...p, [model.id]: { status: 'Démarrage…', percent: null } }));
-    try {
-      for await (const event of streamSSE<PullEvent>(`/admin/models/${model.id}/pull`, {})) {
-        if (event.type === 'progress') {
-          const percent =
-            event.total && event.completed != null ? (event.completed / event.total) * 100 : null;
-          setPulls((p) => ({ ...p, [model.id]: { status: event.status, percent } }));
-        } else if (event.type === 'error') {
-          throw new Error(event.message);
-        } else if (event.type === 'done') {
-          notify(`« ${model.display_name} » est téléchargé et prêt.`, 'success');
-        }
-      }
-    } catch (err) {
-      notify(errorMessage(err), 'error');
-    } finally {
-      setPulls(({ [model.id]: _, ...rest }) => rest);
-      invalidate();
-    }
-  }
+  /** Ajoute le téléchargement à la file du worker : il continue même si la page est fermée. */
+  const pull = useMutation({
+    mutationFn: (m: AdminModel) => pullAdminModel(m.id),
+    onSuccess: (d) => {
+      notify(`Téléchargement de ${d.tag} lancé.`, 'info');
+      queryClient.invalidateQueries({ queryKey: ['admin', 'downloads'] });
+    },
+    onError,
+  });
 
   const providers = providersQuery.data ?? [];
   const models = modelsQuery.data ?? [];
@@ -160,14 +148,20 @@ export default function AdminModelsPage() {
 
       {offline && (
         <Alert severity="warning" sx={{ mb: 2 }}>
-          Un serveur Ollama est injoignable : l'état des modèles ne peut pas être vérifié. En dev,
-          vérifie qu'Ollama est lancé sur le Mac (<code>ollama serve</code> ou l'application).
+          Un serveur Ollama est injoignable : l'état de ses modèles ne peut pas être vérifié. Voir
+          Administration › Serveurs.
         </Alert>
       )}
       {modelsQuery.error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {errorMessage(modelsQuery.error)}
         </Alert>
+      )}
+
+      {downloads.some(isActiveDownload) && (
+        <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
+          <DownloadList downloads={downloads.filter(isActiveDownload)} />
+        </Paper>
       )}
 
       <TableContainer component={Paper} variant="outlined">
@@ -194,7 +188,8 @@ export default function AdminModelsPage() {
                 </TableRow>
               ))}
             {models.map((model) => {
-              const pullState = pulls[model.id];
+              const download = activeDownload(model);
+              const percent = download ? downloadPercent(download) : null;
               return (
                 <TableRow key={model.id} hover>
                   <TableCell>
@@ -211,15 +206,15 @@ export default function AdminModelsPage() {
                   </TableCell>
                   <TableCell>{formatContext(model.context_length)}</TableCell>
                   <TableCell>
-                    {pullState ? (
+                    {download ? (
                       <Box>
                         <LinearProgress
-                          variant={pullState.percent === null ? 'indeterminate' : 'determinate'}
-                          value={pullState.percent ?? 0}
+                          variant={percent === null ? 'indeterminate' : 'determinate'}
+                          value={percent ?? 0}
                         />
                         <Typography variant="caption" color="text.secondary" noWrap component="div">
-                          {pullState.status}
-                          {pullState.percent !== null && ` · ${pullState.percent.toFixed(0)} %`}
+                          {download.status === 'queued' ? 'En attente…' : 'Téléchargement'}
+                          {percent !== null && ` · ${percent.toFixed(0)} %`}
                         </Typography>
                       </Box>
                     ) : model.installed === null ? (
@@ -232,7 +227,7 @@ export default function AdminModelsPage() {
                         label={`Installé · ${formatBytes(model.size_bytes)}`}
                       />
                     ) : (
-                      <Button size="small" startIcon={<DownloadRoundedIcon />} onClick={() => pull(model)}>
+                      <Button size="small" startIcon={<DownloadRoundedIcon />} onClick={() => pull.mutate(model)}>
                         Télécharger
                       </Button>
                     )}
@@ -346,7 +341,7 @@ export default function AdminModelsPage() {
         {menu?.model.installed && (
           <MenuItem
             onClick={() => {
-              pull(menu.model);
+              pull.mutate(menu.model);
               setMenu(null);
             }}
           >
@@ -381,7 +376,7 @@ export default function AdminModelsPage() {
         onSaved={(saved, pullNow) => {
           setDialog({ open: false, model: null });
           invalidate();
-          if (pullNow) pull(saved);
+          if (pullNow) pull.mutate(saved);
         }}
       />
 

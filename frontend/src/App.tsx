@@ -14,6 +14,7 @@ const AdminLayout = lazy(() => import('./pages/admin/AdminLayout'));
 const AdminModelsPage = lazy(() => import('./pages/admin/AdminModelsPage'));
 const AdminProvidersPage = lazy(() => import('./pages/admin/AdminProvidersPage'));
 const AdminUsersPage = lazy(() => import('./pages/admin/AdminUsersPage'));
+const AdminMonitoringPage = lazy(() => import('./pages/admin/AdminMonitoringPage'));
 
 function AdminHome() {
   const user = useAuthStore((s) => s.user);
@@ -63,6 +64,14 @@ export default function App() {
             element={
               <RequireRole role="superadmin">
                 <AdminProvidersPage />
+              </RequireRole>
+            }
+          />
+          <Route
+            path="monitoring"
+            element={
+              <RequireRole role="superadmin">
+                <AdminMonitoringPage />
               </RequireRole>
             }
           />
