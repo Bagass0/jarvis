@@ -32,11 +32,17 @@ class Settings(BaseSettings):
     # --- LLM ---
     # Serveurs Ollama déclarés par la configuration (adresse resynchronisée à chaque démarrage).
     # Le serveur utilisé se choisit dans l'interface (Administration › Serveurs).
-    ollama_base_url: str = "http://ollama:11434"  # conteneur Ollama du docker-compose
+    # Vide = pas d'Ollama dans Docker (prod sur Mac : il n'aurait pas accès au GPU).
+    ollama_base_url: str | None = "http://ollama:11434"  # conteneur Ollama du docker-compose
     ollama_host_url: str | None = None  # Ollama installé sur la machine hôte (ex : le Mac, GPU)
+    ollama_docker_gpu: bool = False  # le conteneur Ollama dispose d'un GPU NVIDIA (prod Linux)
 
-    # Profil du catalogue de modèles à insérer au premier démarrage (voir app/catalog.yaml)
-    catalog_profile: Literal["dev", "prod"] = "dev"
+    # Profil du catalogue de modèles à insérer au premier démarrage (voir app/catalog.yaml) :
+    # « standard » (machine de 16 à 32 Go) ou « large » (GPU de 24 Go, Mac de 48 Go et plus).
+    # Anciens noms acceptés : dev = standard, prod = large.
+    catalog_profile: Literal["standard", "large", "dev", "prod"] = "standard"
+    # Au démarrage du worker, télécharger les modèles activés absents du serveur utilisé (prod)
+    pull_models_on_start: bool = False
 
     # --- Monitoring ---
     monitoring_interval_seconds: int = 10  # fréquence des relevés (machine, serveurs Ollama)
@@ -54,6 +60,10 @@ class Settings(BaseSettings):
     @property
     def is_dev(self) -> bool:
         return self.jarvis_env == "dev"
+
+    @property
+    def catalog_key(self) -> str:
+        return {"dev": "standard", "prod": "large"}.get(self.catalog_profile, self.catalog_profile)
 
     @property
     def database_url(self) -> URL:

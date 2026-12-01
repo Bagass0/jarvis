@@ -1,5 +1,7 @@
+import Inventory2RoundedIcon from '@mui/icons-material/Inventory2Rounded';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import Alert from '@mui/material/Alert';
+import AlertTitle from '@mui/material/AlertTitle';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
@@ -17,6 +19,7 @@ import { activateProvider, pullMissingModels } from '../../api/endpoints';
 import type { Download, Provider } from '../../api/types';
 import { isActiveDownload } from '../../api/useDownloads';
 import { errorMessage, useNotify } from '../../stores/notify';
+import { formatBytes } from '../../utils/format';
 import ConfirmDialog from '../common/ConfirmDialog';
 import DownloadList from './DownloadList';
 
@@ -25,6 +28,48 @@ interface Props {
   downloads: Download[];
   refreshing: boolean;
   onRefresh: () => void;
+}
+
+/** Modèles téléchargés sur un serveur, et où ils sont rangés. */
+function ServerModels({ provider }: { provider: Provider }) {
+  const [open, setOpen] = useState(false);
+  const models = provider.installed_models;
+  return (
+    <Box sx={{ mt: 1, p: 1, borderRadius: 1, bgcolor: 'action.hover' }} onClick={(e) => e.stopPropagation()}>
+      <Stack direction="row" sx={{ gap: 1, alignItems: 'flex-start' }}>
+        <Inventory2RoundedIcon sx={{ fontSize: 18, color: 'text.secondary', mt: 0.25 }} />
+        <Box sx={{ minWidth: 0 }}>
+          <Typography variant="body2">
+            {models == null ? (
+              'Modèles de ce serveur : inconnus tant qu’il est hors ligne.'
+            ) : models.length === 0 ? (
+              <b>Aucun modèle téléchargé sur ce serveur.</b>
+            ) : (
+              <>
+                <b>
+                  {models.length} modèle{models.length > 1 ? 's' : ''} téléchargé{models.length > 1 ? 's' : ''} ·{' '}
+                  {formatBytes(provider.installed_bytes)}
+                </b>{' '}
+                <Link component="button" type="button" variant="body2" onClick={() => setOpen((o) => !o)}>
+                  {open ? 'masquer' : 'voir la liste'}
+                </Link>
+              </>
+            )}
+          </Typography>
+          <Typography variant="caption" color="text.secondary" component="div">
+            {provider.storage}
+          </Typography>
+          {open && models && models.length > 0 && (
+            <Stack direction="row" sx={{ gap: 0.75, flexWrap: 'wrap', mt: 1 }}>
+              {models.map((m) => (
+                <Chip key={m.tag} size="small" variant="outlined" label={`${m.tag} · ${formatBytes(m.size_bytes)}`} />
+              ))}
+            </Stack>
+          )}
+        </Box>
+      </Stack>
+    </Box>
+  );
 }
 
 /** Choix du serveur utilisé par Jarvis + modèles manquants à télécharger. */
@@ -80,7 +125,7 @@ export default function PrimaryServerCard({ providers, downloads, refreshing, on
             Serveur utilisé par Jarvis
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Les modèles tournent sur ce serveur. Basculer y rattache tous les modèles.
+            Les modèles tournent sur ce serveur. Basculer y rattache tous les modèles et leurs réglages.
           </Typography>
         </Box>
         <Button
@@ -131,6 +176,7 @@ export default function PrimaryServerCard({ providers, downloads, refreshing, on
               <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
                 {p.description || p.base_url}
               </Typography>
+              <ServerModels provider={p} />
               {!p.online && p.config_key === 'host' && (
                 <Typography variant="body2" sx={{ mt: 0.75 }}>
                   Pour l'activer : installe{' '}
@@ -144,6 +190,25 @@ export default function PrimaryServerCard({ providers, downloads, refreshing, on
           </Paper>
         ))}
       </Stack>
+
+      <Alert severity="info" variant="outlined" sx={{ mt: 2.5 }}>
+        <AlertTitle sx={{ fontWeight: 600 }}>Chaque serveur a ses propres modèles</AlertTitle>
+        <Box component="ul" sx={{ m: 0, pl: 2.5, '& li + li': { mt: 0.5 } }}>
+          <li>
+            Un modèle téléchargé sur un serveur n'existe pas sur les autres (ex. : « Ollama Docker » et « Ollama
+            Mac (GPU) »). <b>Basculer ne copie pas les modèles</b> : ceux qui manquent sont à télécharger sur le
+            nouveau serveur.
+          </li>
+          <li>
+            Les modèles ne font <b>pas partie du projet</b> (ni du dépôt Git, ni de la base de données). Sur un autre
+            Mac, ils sont à retélécharger, ou à copier : dossier <code>~/.ollama/models</code> pour le mode GPU.
+          </li>
+          <li>
+            Jarvis garde, lui, la liste des modèles, leurs réglages et les choix Fort / Rapide : après une bascule ou
+            une réinstallation, « Les télécharger » suffit.
+          </li>
+        </Box>
+      </Alert>
 
       {primary && (
         <Box sx={{ mt: 2.5 }}>
@@ -197,8 +262,13 @@ export default function PrimaryServerCard({ providers, downloads, refreshing, on
         onClose={() => setTarget(null)}
         onConfirm={() => target && activate.mutate(target)}
       >
-        Les modèles de « {primary?.name} » seront rattachés à « {target?.name} ». S'ils n'y sont
-        pas encore, tu pourras les télécharger juste après. Les conversations sont conservées.
+        Les modèles de « {primary?.name} » et leurs réglages seront rattachés à « {target?.name} ». Les
+        fichiers des modèles ne sont pas copiés : ceux qui ne sont pas encore sur « {target?.name} »
+        {target?.installed_models != null &&
+          (target.installed_models.length
+            ? ` (il en a ${target.installed_models.length} aujourd'hui, ${formatBytes(target.installed_bytes)})`
+            : " (il n'en a aucun aujourd'hui)")}{' '}
+        seront à télécharger juste après. Les conversations sont conservées.
       </ConfirmDialog>
     </Paper>
   );

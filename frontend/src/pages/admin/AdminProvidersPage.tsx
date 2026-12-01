@@ -33,6 +33,7 @@ import PageHeader from '../../components/admin/PageHeader';
 import PrimaryServerCard from '../../components/admin/PrimaryServerCard';
 import ConfirmDialog from '../../components/common/ConfirmDialog';
 import { errorMessage, useNotify } from '../../stores/notify';
+import { formatBytes } from '../../utils/format';
 
 function ProviderDialog({
   open,
@@ -233,7 +234,11 @@ export default function AdminProvidersPage() {
                     </Tooltip>
                   )}
                 </TableCell>
-                <TableCell>{provider.installed_count ?? '—'}</TableCell>
+                <TableCell>
+                  {provider.installed_count == null
+                    ? '—'
+                    : `${provider.installed_count} · ${formatBytes(provider.installed_bytes)}`}
+                </TableCell>
                 <TableCell align="center">
                   <Switch
                     size="small"

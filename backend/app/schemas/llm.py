@@ -85,6 +85,13 @@ class MissingModelOut(BaseModel):
     display_name: str
 
 
+class ServerModelOut(BaseModel):
+    """Modèle téléchargé sur un serveur (taille sur le disque)."""
+
+    tag: str
+    size_bytes: int
+
+
 class ProviderOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -101,6 +108,10 @@ class ProviderOut(BaseModel):
     version: str | None = None
     error: str | None = None
     installed_count: int | None = None
+    # Modèles téléchargés sur ce serveur (chaque serveur a les siens) et place occupée
+    installed_models: list[ServerModelOut] | None = None
+    installed_bytes: int | None = None
+    storage: str = ""  # où ce serveur range ses modèles (texte affiché dans l'interface)
     # Modèles activés rattachés à ce serveur mais pas encore téléchargés (None = injoignable)
     missing_models: list[MissingModelOut] | None = None
 

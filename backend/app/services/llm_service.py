@@ -110,6 +110,20 @@ def apply_model_info(model: LLMModel, info: ModelInfo) -> None:
     model.context_length = info.context_length
 
 
+async def ensure_model_info(model: LLMModel) -> bool:
+    """Lit capacités et contexte d'un modèle qui ne les a pas encore (ex. : modèle déjà présent
+    sur le serveur, donc jamais téléchargé par Jarvis). Sans elles, `think` n'est pas transmis et
+    un modèle « Rapide » réfléchirait quand même. Retourne True si le modèle a été complété
+    (l'appelant fait le commit)."""
+    if model.capabilities:
+        return False
+    try:
+        apply_model_info(model, await get_llm_provider(model.provider).show(model.tag))
+    except ProviderError:
+        return False  # pas encore téléchargé ou serveur injoignable : on réessaiera
+    return True
+
+
 async def set_default(db: AsyncSession, model: LLMModel, kind: DefaultKind) -> None:
     """Un seul modèle par défaut par type : on retire le drapeau des autres."""
     if kind == DefaultKind.EMBEDDING and model.category != ModelCategory.EMBEDDING:

@@ -17,11 +17,12 @@ from app.schemas.llm import (
     ProviderOut,
     ProviderUpdate,
 )
-from app.services.jobs import enqueue_pull, to_download_out
+from app.services.jobs import to_download_out
 from app.services.providers import (
     ProviderOfflineError,
     activate_provider,
     enabled_models_by_provider,
+    enqueue_missing_models,
     provider_status,
 )
 
@@ -133,10 +134,9 @@ async def activate(provider_id: int, db: DbSession, _: SuperAdminUser) -> Activa
 async def pull_missing(provider_id: int, db: DbSession, _: SuperAdminUser) -> list[DownloadOut]:
     """Lance en arrière-plan le téléchargement des modèles activés absents de ce serveur."""
     provider = await _get_provider(db, provider_id)
-    out = await _status(db, provider)
-    if out.missing_models is None:
+    jobs = await enqueue_missing_models(db, provider)
+    if jobs is None:
         raise HTTPException(status.HTTP_409_CONFLICT, f"« {provider.name} » est injoignable.")
-    jobs = [await enqueue_pull(db, provider.id, m.tag, m.id) for m in out.missing_models]
     await db.commit()
     return await to_download_out(db, jobs)
 

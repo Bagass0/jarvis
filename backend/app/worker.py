@@ -17,6 +17,7 @@ from typing import Any
 
 from sqlalchemy import select, update
 
+from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.llm.provider import ProviderError
 from app.llm.registry import get_llm_provider
@@ -24,8 +25,9 @@ from app.models.job import Job, JobKind, JobStatus
 from app.models.llm import LLMModel, Provider
 from app.models.monitoring import EventLevel
 from app.services.knowledge import KnowledgeError, index_document
-from app.services.llm_service import apply_model_info
+from app.services.llm_service import apply_model_info, ensure_model_info
 from app.services.monitoring import Monitor, log_event
+from app.services.providers import enqueue_missing_models
 from app.services.sync import SyncError, run_sync, scheduler_loop
 
 logger = logging.getLogger("jarvis.worker")
@@ -206,14 +208,51 @@ async def job_loop(kinds: set[JobKind]) -> None:
         await run_job(*claimed)
 
 
+async def pull_missing_models(attempts: int = 12, delay: float = 5.0) -> None:
+    """Prod : au démarrage, télécharge les modèles activés absents du serveur utilisé.
+
+    Une installation neuve récupère ainsi ses modèles toute seule (progression visible dans
+    Administration › Serveurs). Le serveur peut démarrer après le worker : on réessaie une minute,
+    puis on laisse faire le bouton « Les télécharger ».
+    """
+    for attempt in range(attempts):
+        try:
+            async with SessionLocal() as db:
+                primary = await db.scalar(select(Provider).where(Provider.is_primary.is_(True)))
+                if primary is None:
+                    return
+                jobs = await enqueue_missing_models(db, primary)
+                if jobs is not None:  # serveur joignable : capacités des modèles déjà présents
+                    models = (await db.scalars(
+                        select(LLMModel).where(LLMModel.provider_id == primary.id)
+                    )).all()
+                    for model in models:
+                        await ensure_model_info(model)
+                await db.commit()
+        except Exception:  # noqa: BLE001 - ne doit jamais arrêter le worker
+            logger.exception("Vérification des modèles au démarrage impossible")
+            return
+        if jobs is not None:
+            if jobs:
+                logger.info("%d modèle(s) à télécharger sur « %s » : %s", len(jobs), primary.name,
+                            ", ".join(str(j.payload.get("tag")) for j in jobs))
+            return
+        if attempt < attempts - 1:
+            await asyncio.sleep(delay)
+    logger.warning("« %s » injoignable : modèles à télécharger depuis Administration › Serveurs", primary.name)
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # pas une ligne par appel à Ollama
     logger.info("Worker Jarvis démarré")
     await requeue_interrupted()
+    startup = [pull_missing_models()] if get_settings().pull_models_on_start else []
     # Les boucles tournent en parallèle : un long téléchargement ne bloque pas les relevés,
     # une synchronisation de NAS ne bloque pas l'indexation.
-    await asyncio.gather(job_loop(MAIN_KINDS), job_loop(SYNC_KINDS), scheduler_loop(), Monitor().run())
+    await asyncio.gather(
+        job_loop(MAIN_KINDS), job_loop(SYNC_KINDS), scheduler_loop(), Monitor().run(), *startup
+    )
 
 
 if __name__ == "__main__":

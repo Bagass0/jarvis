@@ -93,7 +93,15 @@ export interface Provider {
   version: string | null;
   error: string | null;
   installed_count: number | null;
+  installed_models: InstalledModel[] | null; // modèles téléchargés sur CE serveur (chacun a les siens)
+  installed_bytes: number | null;
+  storage: string; // où ce serveur range ses modèles
   missing_models: MissingModel[] | null; // modèles activés pas encore téléchargés
+}
+
+export interface InstalledModel {
+  tag: string;
+  size_bytes: number;
 }
 
 export interface ActivationResult {

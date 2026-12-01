@@ -110,8 +110,9 @@ Pour passer en mode GPU :
 Tu peux revenir sur « Ollama Docker » à tout moment, de la même façon. Les modèles déjà téléchargés
 sur un serveur y restent.
 
-> 🐧 Sur un PC Linux avec GPU NVIDIA, et en production, Ollama dans Docker utilise bien le GPU :
-> « Ollama Docker » est alors le bon choix.
+> 🐧 Sur un PC Linux avec GPU NVIDIA, Ollama dans Docker utilise bien le GPU : « Ollama Docker »
+> est alors le bon choix. En production, `make prod` fait ce choix tout seul selon la machine
+> ([Déployer en production](#déployer-en-production)).
 
 ---
 
@@ -212,15 +213,16 @@ n'importe pas les documents sensibles (RH, salaires) puisque toute l'agence y a 
 Choisis pour leur rapport qualité / mémoire (tags vérifiés sur
 [ollama.com/library](https://ollama.com/library), novembre 2026) :
 
-| Rôle | Dev (Mac M2 16 Go) | Prod (GPU NVIDIA 24 Go) |
+| Rôle | `standard` : 16 à 32 Go (Mac, mini PC) | `large` : GPU NVIDIA 24 Go, Mac 48 Go et plus |
 |---|---|---|
 | 🧠 Fort | `qwen3.5:9b` | `qwen3.8:27b` |
 | ⚡ Rapide | `qwen3.5:4b` | `qwen3.5:9b` |
 | 📚 Embeddings | `qwen3-embedding:0.6b` | `qwen3-embedding:4b` |
 | Désactivés, prêts à l'emploi | `gemma4:12b` | `qwen3.6:35b`, `gpt-oss:20b` |
 
-Ce catalogue initial se trouve dans [backend/app/catalog.yaml](backend/app/catalog.yaml). Il n'est
-lu **qu'au premier démarrage** : ensuite, tout se gère depuis l'interface.
+Ce catalogue initial se trouve dans [backend/app/catalog.yaml](backend/app/catalog.yaml) ; le
+profil se choisit avec `CATALOG_PROFILE` (`standard` en dev et en prod sur Mac, `large` en prod sur
+Linux). Il n'est lu **qu'au premier démarrage** : ensuite, tout se gère depuis l'interface.
 
 ### Ajouter un modèle (superAdmin)
 
@@ -238,6 +240,24 @@ lu **qu'au premier démarrage** : ensuite, tout se gère depuis l'interface.
 
 Les **capacités** (vision, outils, raisonnement) et la **taille de contexte** sont détectées
 automatiquement auprès d'Ollama.
+
+### Où sont stockés les modèles ?
+
+**Chaque serveur a ses propres modèles** : rien n'est partagé entre « Ollama Docker » et
+« Ollama Mac (GPU) ». Administration › Serveurs affiche, pour chacun, les modèles téléchargés, la
+place qu'ils prennent et l'endroit où ils sont rangés.
+
+| Serveur | Emplacement des modèles | Effacés par |
+|---|---|---|
+| Ollama Docker | volume Docker `ollama_models` du projet | `docker compose down -v` |
+| Ollama Mac (GPU) | dossier `~/.ollama/models` du Mac | suppression de ce dossier (pas par Jarvis ni Docker) |
+
+- **Basculer ne copie pas les modèles** : ceux qui manquent sur le nouveau serveur sont à télécharger
+  (« Les télécharger »).
+- Les modèles ne sont **ni dans le dépôt Git, ni dans la base de données**. Sur un autre Mac, ils
+  repartent de zéro : retélécharge-les, ou copie le dossier `~/.ollama/models` (Ollama fermé) puis
+  « Actualiser ». Jarvis, lui, garde dans sa base la liste des modèles, leurs réglages et les choix
+  Fort / Rapide.
 
 ### Combien de mémoire ?
 
@@ -264,27 +284,45 @@ plus la mémoire du contexte.
 
 ## Déployer en production
 
-Cible : un **serveur Linux avec GPU NVIDIA**. Tout tourne dans Docker, Ollama compris.
+**Une seule commande, sur Mac mini comme sur serveur Linux** : `make prod` détecte la machine et
+choisit la bonne configuration.
+
+| Machine | Où tournent les modèles | Prérequis |
+|---|---|---|
+| **Mac** (ex. Mac mini, puce Apple) | application Ollama du Mac (GPU) | Docker Desktop + [Ollama pour Mac](https://ollama.com/download) |
+| **Linux + GPU NVIDIA** (ex. Ubuntu) | Ollama dans Docker, avec le GPU | Docker + pilote NVIDIA + [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) |
+| **Linux sans GPU** | Ollama dans Docker, processeur (lent) | Docker |
 
 ```bash
-# Sur le serveur (une seule fois)
-#  1. Installer Docker + NVIDIA Container Toolkit :
-#     https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
-#  2. Vérifier l'accès au GPU depuis Docker :
-docker run --rm --gpus all nvidia/cuda:12.6.0-base-ubuntu24.04 nvidia-smi
-
-# Puis
 git clone <ce dépôt> jarvis && cd jarvis
-cp .env.prod.example .env.prod   # remplacer TOUTES les valeurs CHANGE_ME
+cp .env.prod.example .env.prod   # remplacer TOUTES les valeurs CHANGE_ME (make prod refuse sinon)
 make prod
 ```
 
-Au premier lancement, le service `ollama-init` télécharge les modèles listés dans
-`OLLAMA_INIT_MODELS` (~25 Go pour le profil prod). Suivre la progression :
-`docker compose -f docker-compose.prod.yml logs -f ollama-init`.
+- `make prod` affiche la machine détectée (`→ Machine : …`). Pour forcer :
+  `make prod PLATFORM=mac|nvidia|cpu`.
+- **Les modèles se téléchargent tout seuls au premier lancement** (suivi : Administration ›
+  Serveurs). Le catalogue dépend de `CATALOG_PROFILE` dans `.env.prod` : `standard` (16 à 32 Go,
+  défaut sur Mac) ou `large` (GPU de 24 Go, Mac de 48 Go et plus ; défaut sur Linux).
+- Jarvis est servi par nginx sur `HTTP_PORT` (80 par défaut) : `http://<adresse de la machine>`.
+  **Seul ce port est exposé** : l'API, la base et Ollama restent sur le réseau Docker interne.
+- Tout redémarre automatiquement après un redémarrage de la machine (`restart: unless-stopped`).
+- La production a ses propres données (projet `jarvis-prod`), séparées de celles du dev.
 
-L'application est servie par nginx sur le port `HTTP_PORT` (80 par défaut). **Seul ce port est
-exposé** : Ollama, l'API et la base de données restent sur le réseau Docker interne.
+**Mac mini qui sert toute l'agence** (réglages macOS, une fois) :
+
+1. Docker Desktop › Settings › General : **Start Docker Desktop when you sign in**. Resources ›
+   Memory : 4 Go suffisent (les modèles tournent hors de Docker).
+2. L'application Ollama s'ouvre à la connexion (réglage par défaut) : vérifier l'icône de lama.
+3. Réglages Système › Utilisateurs et groupes : **ouverture de session automatique** (Docker
+   Desktop et Ollama tournent dans la session de l'utilisateur).
+4. Réglages Système › Énergie : **empêcher la suspension automatique** et **démarrer
+   automatiquement après une coupure de courant**.
+5. Sur la box ou le routeur : réserver une **adresse IP fixe** au Mac mini.
+
+**Serveur Ubuntu avec GPU** : vérifier l'accès au GPU depuis Docker avant `make prod` :
+`docker run --rm --gpus all ubuntu nvidia-smi`. Installer `make` et `git` si besoin :
+`sudo apt install make git`.
 
 > 🔒 Pour un accès depuis Internet, place un reverse proxy HTTPS devant (Caddy, Traefik…) ou un
 > tunnel (Tailscale, Cloudflare Tunnel). Ne publie jamais le port d'Ollama (11434).
@@ -302,7 +340,7 @@ exposé** : Ollama, l'API et la base de données restent sur le réseau Docker i
 | `make test` | Tests du backend |
 | `make migration m="..."` | Crée une migration de base de données après modification d'un modèle |
 | `make shell-db` | Terminal SQL sur la base |
-| `make prod` / `make prod-down` / `make prod-logs` | Production |
+| `make prod` / `make prod-down` / `make prod-logs` / `make prod-ps` | Production (Mac, Linux + GPU NVIDIA ou Linux sans GPU : détecté) |
 | `cd frontend && npm run build` | Vérifie les types et construit le frontend |
 
 ---

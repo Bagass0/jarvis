@@ -1,7 +1,9 @@
 # Catalogue de modèles inséré en base AU PREMIER DÉMARRAGE uniquement.
 # Ensuite, tout se gère depuis l'interface superAdmin (Administration › Modèles).
 #
-# Le profil utilisé est choisi par la variable CATALOG_PROFILE (dev | prod).
+# Le profil utilisé est choisi par la variable CATALOG_PROFILE :
+#   standard : machine de 16 à 32 Go (Mac, mini PC, serveur sans GPU) — anciennement « dev »
+#   large    : GPU NVIDIA de 24 Go, ou Mac de 48 Go et plus           — anciennement « prod »
 #   default : strong (bouton « Fort »), fast (bouton « Rapide »), embedding (indexation RAG)
 #   params  : temperature, top_p, num_ctx (taille du contexte), keep_alive, think (raisonnement)
 #
@@ -9,7 +11,7 @@
 
 profiles:
   # Mac M2 16 Go : ~9-10 Go réellement disponibles pour les modèles
-  dev:
+  standard:
     - tag: qwen3.5:9b
       display_name: Qwen 3.5 9B
       description: Modèle « Fort » — meilleur rapport qualité/mémoire sur 16 Go. Vision, outils, raisonnement.
@@ -38,8 +40,8 @@ profiles:
       enabled: false
       params: { temperature: 0.7, num_ctx: 8192, keep_alive: "5m" }
 
-  # Serveur Linux + GPU NVIDIA 24 Go (RTX 3090 / 4090)
-  prod:
+  # Serveur Linux + GPU NVIDIA 24 Go (RTX 3090 / 4090), ou Mac de 48 Go et plus
+  large:
     - tag: qwen3.8:27b
       display_name: Qwen 3.8 27B
       description: Modèle « Fort » — dernier Qwen dense. Vision, outils, raisonnement, contexte 256K.

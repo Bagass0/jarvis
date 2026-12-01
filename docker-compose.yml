@@ -24,7 +24,7 @@ x-postgres-env: &postgres-env
 x-app-env: &app-env
   <<: *postgres-env
   JARVIS_ENV: dev
-  CATALOG_PROFILE: dev
+  CATALOG_PROFILE: standard
   POSTGRES_HOST: db
   JWT_SECRET: ${JWT_SECRET:-dev-only-secret-ne-pas-utiliser-en-production-0123456789}
   SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-admin@jarvis.local}

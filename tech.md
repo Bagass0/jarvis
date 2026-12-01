@@ -47,7 +47,7 @@ données et les choix techniques. Pour installer et utiliser l'application, voir
 │ PostgreSQL 17       │   │ Ollama (1 ou plusieurs)     │
 │ + pgvector          │   │ LLM de chat + embeddings    │
 │ users, conversations│   │ dev : conteneur, ou Mac (GPU)│
-│ modèles, (vecteurs) │   │ prod : conteneur GPU NVIDIA │
+│ modèles, (vecteurs) │   │ prod : Mac (GPU) ou NVIDIA  │
 └─────────────────────┘   └─────────────────────────────┘
 ```
 
@@ -97,7 +97,9 @@ jarvis/
 ├── tech.md                    # ce document
 ├── Makefile                   # raccourcis (make dev, make logs, make prod…)
 ├── docker-compose.yml         # dev tout-en-un : BDD + Ollama + backend + worker + frontend
-├── docker-compose.prod.yml    # prod : nginx + backend + BDD + Ollama GPU
+├── docker-compose.prod.yml    # prod : nginx + backend + worker + BDD (+ Ollama Docker sous Linux)
+├── docker-compose.prod-mac.yml     # complément prod Mac : modèles dans l'appli Ollama du Mac
+├── docker-compose.prod-nvidia.yml  # complément prod Linux + GPU NVIDIA
 ├── .env.example               # surcharges dev, facultatives (→ .env)
 ├── .env.prod.example          # modèle de config prod  (→ .env.prod)
 │
@@ -558,18 +560,27 @@ chargé, il ne consomme presque pas de mémoire.
 
 ### 8.2 Comparatif
 
-| | Dev (`docker-compose.yml`) | Prod (`docker-compose.prod.yml`) |
+| | Dev (`docker-compose.yml`) | Prod (`make prod`) |
 |---|---|---|
-| Lancement | `docker compose up -d`, sans `.env` obligatoire (valeurs de dev par défaut) | `make prod`, `.env.prod` obligatoire |
-| Ollama | « Ollama Docker » ou « Ollama Mac (GPU) », au choix dans l'interface | Conteneur `ollama/ollama` + GPU NVIDIA (un seul serveur) |
-| Serveurs déclarés | `OLLAMA_BASE_URL` + `OLLAMA_HOST_URL` | `OLLAMA_BASE_URL` |
-| Modèles initiaux | Bouton « Les télécharger » (worker), une fois le serveur choisi | Service `ollama-init` au premier lancement (`OLLAMA_INIT_MODELS`), puis interface |
+| Lancement | `docker compose up -d`, sans `.env` obligatoire (valeurs de dev par défaut) | `make prod`, `.env.prod` obligatoire (refus si `CHANGE_ME`) |
+| Ollama | « Ollama Docker » et « Ollama Mac (GPU) », au choix dans l'interface | Selon la machine (ci-dessous) |
+| Modèles initiaux | Bouton « Les télécharger » (worker), une fois le serveur choisi | Téléchargés par le worker au démarrage (`PULL_MODELS_ON_START`) |
 | Worker | Service `worker` (même image que le backend) | Idem |
 | Backend | Cible `dev` : code monté en volume, `--reload` | Cible `prod` : code copié, utilisateur non-root, 2 workers |
 | Frontend | Cible `dev` : Vite + rechargement à chaud, code monté, `node_modules` propres au conteneur | Build statique servi par nginx, qui fait proxy de `/api` |
 | Ports publiés | `FRONTEND_PORT` (5173), `BACKEND_PORT` (8000), `DB_PORT` (5432) | **Uniquement** `HTTP_PORT` (nginx) |
-| Catalogue | Profil `dev` | Profil `prod` |
+| Redémarrage de la machine | Seul le worker repart | Tout repart (`restart: unless-stopped`) |
+| Catalogue | `standard` | `CATALOG_PROFILE` : `standard` (défaut Mac) ou `large` (défaut Linux) |
 | Swagger `/api/docs` | Activé | Désactivé |
+
+**Variantes de prod** : `make prod` détecte la machine (`uname`, présence de `nvidia-smi`) et
+assemble les fichiers ; `make prod PLATFORM=…` force le choix.
+
+| `PLATFORM` | Fichiers | Serveurs Ollama déclarés |
+|---|---|---|
+| `mac` | `docker-compose.prod.yml` + `docker-compose.prod-mac.yml` | « Ollama Mac (GPU) » seulement (`OLLAMA_BASE_URL` vide, `OLLAMA_HOST_URL` = `host.docker.internal`) : un Ollama dans Docker n'aurait pas le GPU |
+| `nvidia` | `docker-compose.prod.yml` + `docker-compose.prod-nvidia.yml` + profil `ollama-docker` | « Ollama Docker », avec le GPU réservé pour lui (et pour le worker : relevés NVML) |
+| `cpu` | `docker-compose.prod.yml` + profil `ollama-docker` | « Ollama Docker », processeur uniquement |
 
 Le frontend du conteneur a son propre dossier `node_modules` (volume anonyme `/app/node_modules`) :
 les binaires natifs de Vite diffèrent entre macOS et Linux, il ne faut donc pas partager ceux du
@@ -584,6 +595,9 @@ Mac.
 | `documents_data` | Documents envoyés dans Jarvis (base de connaissances, pièces jointes) : **à sauvegarder** avec la base |
 
 En mode GPU Mac, les modèles sont stockés par l'application Ollama du Mac (`~/.ollama/models`).
+Les deux stockages sont **indépendants** : chaque serveur Ollama a ses propres modèles, et une
+bascule ne copie rien. L'API `/admin/providers` renvoie pour chaque serveur `installed_models`
+(tag, taille), `installed_bytes` et `storage` (emplacement), affichés dans Administration › Serveurs.
 ⚠️ `docker compose down -v` supprime les volumes, donc la base **et** les modèles du conteneur.
 
 ---
@@ -600,13 +614,14 @@ Toutes les variables sont lues par [core/config.py](backend/app/core/config.py).
 | `JWT_SECRET` | dev : valeur fournie · prod : obligatoire | Clé de signature des jetons, 32 caractères minimum |
 | `JWT_EXPIRE_MINUTES` | `10080` (7 j) | Durée de validité d'une session |
 | `SUPERADMIN_EMAIL` / `_PASSWORD` | dev : `admin@jarvis.local` / `jarvis-admin` | Premier superAdmin (1er démarrage uniquement) |
-| `OLLAMA_BASE_URL` | `http://ollama:11434` | Adresse du serveur « Ollama Docker », resynchronisée à chaque démarrage |
-| `OLLAMA_HOST_URL` | dev : `http://host.docker.internal:11434` · prod : vide | Adresse du serveur « Ollama Mac (GPU) » ; vide = serveur non proposé |
-| `CATALOG_PROFILE` | `dev` | Profil de `catalog.yaml` (fixé par le compose) |
+| `OLLAMA_BASE_URL` | `http://ollama:11434` | Adresse du serveur « Ollama Docker », resynchronisée à chaque démarrage ; vide = pas de serveur Docker (prod Mac) |
+| `OLLAMA_HOST_URL` | dev et prod Mac : `http://host.docker.internal:11434` · prod Linux : vide | Adresse du serveur « Ollama Mac (GPU) » ; vide = serveur non proposé |
+| `OLLAMA_DOCKER_GPU` | `false` (`true` avec `docker-compose.prod-nvidia.yml`) | Le conteneur Ollama a un GPU NVIDIA (description du serveur) |
+| `PULL_MODELS_ON_START` | `false` (prod : `true`) | Au démarrage du worker : télécharger les modèles activés absents du serveur utilisé, et lire les capacités des modèles déjà présents |
+| `CATALOG_PROFILE` | `standard` | Catalogue du 1er démarrage : `standard` (16 à 32 Go) ou `large` (GPU 24 Go, Mac 48 Go et plus) ; anciens noms `dev` / `prod` acceptés |
 | `CORS_ORIGINS` | dev : déduit de `FRONTEND_PORT` | Origines autorisées, séparées par des virgules |
 | `WEB_CONCURRENCY` | `2` | Workers uvicorn en prod |
-| `OLLAMA_INIT_MODELS` | — | Prod : modèles téléchargés par `ollama-init` au premier lancement |
-| `OLLAMA_MAX_LOADED_MODELS` | `2` | Prod : modèles gardés en mémoire GPU simultanément |
+| `OLLAMA_MAX_LOADED_MODELS` | `2` | Prod Linux : modèles gardés en mémoire GPU simultanément |
 | `HTTP_PORT` | `80` | Prod : port publié par nginx |
 | `FRONTEND_PORT` / `BACKEND_PORT` / `DB_PORT` | `5173` / `8000` / `5432` | Dev : ports exposés sur la machine |
 | `API_PROXY_TARGET` | `http://localhost:8000` | Dev : cible du proxy `/api` de Vite (`http://backend:8000` dans Docker) |
@@ -846,8 +861,9 @@ Page **Administration › Monitoring**, réservée aux superAdmins (route proté
 - **Réseau** : le réseau d'un conteneur est isolé. Le worker lit donc `/proc/1/net/dev` de la
   machine, via son `/proc` monté en lecture seule (`HOST_PROC_PATH`), en ignorant les interfaces
   internes de Docker.
-- **GPU NVIDIA** (production) : NVML (`nvidia-ml-py`), avec le GPU réservé au worker dans
-  `docker-compose.prod.yml`. Sans GPU NVIDIA (Mac), les cartes GPU ne s'affichent pas.
+- **GPU NVIDIA** (production Linux) : NVML (`nvidia-ml-py`), avec le GPU réservé au worker dans
+  `docker-compose.prod-nvidia.yml`. Sans GPU NVIDIA (Mac), ces cartes ne s'affichent pas : le GPU
+  du Mac est suivi via Ollama (section GPU).
 - **GPU vu par Ollama** (tout GPU, y compris celui d'un Mac) : section « GPU » du tableau de bord,
   par serveur ayant fait tourner un modèle sur GPU dans les 7 derniers jours :
   - *Mémoire GPU utilisée* = somme des `size_vram` des modèles chargés (`/api/ps`), à chaque relevé ;

@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+from app.core.config import get_settings
 from app.core.security import (
     create_access_token,
     decode_access_token,
@@ -30,10 +31,17 @@ def test_normalize_tag() -> None:
 
 
 def test_catalog_profiles_have_one_default_each() -> None:
-    for profile in ("dev", "prod"):
+    for profile in ("standard", "large"):
         entries = load_catalog(profile)
         for kind in ("strong", "fast", "embedding"):
             assert sum(e.default == kind for e in entries) == 1, (profile, kind)
+
+
+def test_old_catalog_profile_names_still_work() -> None:
+    settings = get_settings()
+    assert settings.model_copy(update={"catalog_profile": "dev"}).catalog_key == "standard"
+    assert settings.model_copy(update={"catalog_profile": "prod"}).catalog_key == "large"
+    assert settings.model_copy(update={"catalog_profile": "large"}).catalog_key == "large"
 
 
 def test_chat_options_only_sends_think_to_thinking_models() -> None:

@@ -1,0 +1,24 @@
+# =====================================================================
+#  Jarvis — complément PRODUCTION pour Mac (ex. Mac mini)
+#
+#  Les modèles tournent dans l'application Ollama du Mac, qui utilise le GPU (Metal).
+#  Pas d'Ollama dans Docker : sur Mac, il n'aurait que le processeur.
+#
+#  Utilisé automatiquement par « make prod » sur un Mac.
+# =====================================================================
+x-mac-env: &mac-env
+  OLLAMA_BASE_URL: "" # pas de serveur « Ollama Docker »
+  OLLAMA_HOST_URL: http://host.docker.internal:11434 # serveur « Ollama Mac (GPU) »
+  # Modèles adaptés à un Mac de 16 à 32 Go ; « large » pour un Mac de 48 Go et plus
+  CATALOG_PROFILE: ${CATALOG_PROFILE:-standard}
+
+services:
+  backend:
+    environment: *mac-env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  worker:
+    environment: *mac-env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

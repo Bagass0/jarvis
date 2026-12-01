@@ -39,7 +39,9 @@ async def sync_config_providers(db: AsyncSession) -> Provider:
             "Conteneur Docker. Sur Mac : processeur uniquement (lent). "
             "Sur Linux avec GPU NVIDIA : rapide."
             if settings.is_dev
-            else "Conteneur Docker avec GPU NVIDIA.",
+            else "Conteneur Docker avec GPU NVIDIA."
+            if settings.ollama_docker_gpu
+            else "Conteneur Docker, sans GPU : processeur uniquement (lent).",
         ),
         (
             ProviderConfigKey.HOST,
@@ -114,7 +116,7 @@ async def seed(db: AsyncSession) -> None:
 
     # 3. Catalogue de modèles (seulement si aucun modèle n'existe)
     if not await db.scalar(select(func.count()).select_from(LLMModel)):
-        entries = load_catalog(settings.catalog_profile)
+        entries = load_catalog(settings.catalog_key)
         for entry in entries:
             db.add(
                 LLMModel(
@@ -133,7 +135,7 @@ async def seed(db: AsyncSession) -> None:
             )
         logger.info(
             "Catalogue « %s » inséré : %s",
-            settings.catalog_profile,
+            settings.catalog_key,
             ", ".join(e.tag for e in entries),
         )
 

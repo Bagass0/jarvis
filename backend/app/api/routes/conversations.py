@@ -37,6 +37,7 @@ from app.services.llm_service import (
     SYSTEM_PROMPT,
     ModelNotAvailableError,
     chat_options,
+    ensure_model_info,
     resolve_chat_model,
 )
 from app.api.routes.library import report_out
@@ -210,6 +211,7 @@ async def send_message(
         conversation.title = _make_title(payload.content)
     conversation.model_id = model.id
     conversation.updated_at = datetime.now(UTC)
+    await ensure_model_info(model)  # capacités inconnues : lues une fois (réglage `think`)
     await db.commit()
 
     llm_messages = [

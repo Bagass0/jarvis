@@ -1,0 +1,33 @@
+# =====================================================================
+#  Jarvis — complément PRODUCTION pour serveur Linux avec GPU NVIDIA
+#
+#  Prérequis : pilote NVIDIA + NVIDIA Container Toolkit
+#    https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
+#  Vérifier : docker run --rm --gpus all ubuntu nvidia-smi
+#
+#  Utilisé automatiquement par « make prod » quand nvidia-smi est présent.
+# =====================================================================
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia # le GPU de l'hôte est prêté au conteneur
+              count: all
+              capabilities: [gpu]
+
+  backend:
+    environment:
+      OLLAMA_DOCKER_GPU: "true"
+
+  worker:
+    environment:
+      OLLAMA_DOCKER_GPU: "true"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia # monitoring : utilisation, mémoire et température du GPU
+              count: all
+              capabilities: [gpu, utility]
