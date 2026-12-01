@@ -1,3 +1,5 @@
+import type { Source } from './knowledge';
+
 // Types partagés avec le backend (voir backend/app/schemas)
 
 export type UserRole = 'user' | 'admin' | 'superadmin';
@@ -136,6 +138,7 @@ export interface Message {
   content: string;
   thinking: string | null;
   model_tag: string | null;
+  sources?: Source[] | null; // documents cités ([1], [2]…)
   created_at: string;
 }
 
@@ -146,6 +149,8 @@ export interface ConversationDetail extends Conversation {
 // Événements SSE
 export type ChatEvent =
   | { type: 'start'; model: { id: number; tag: string; display_name: string }; title: string }
+  | { type: 'sources'; sources: Source[] }
+  | { type: 'notice'; message: string }
   | { type: 'thinking'; content: string }
   | { type: 'token'; content: string }
   | { type: 'done'; message_id: number }

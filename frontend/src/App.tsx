@@ -6,6 +6,7 @@ import { Navigate, Route, Routes } from 'react-router';
 import { RequireAuth, RequireRole } from './components/common/Guards';
 import AppLayout from './components/layout/AppLayout';
 import ChatPage from './pages/ChatPage';
+import LibraryPage from './pages/LibraryPage';
 import LoginPage from './pages/LoginPage';
 import { hasRole, useAuthStore } from './stores/auth';
 
@@ -40,6 +41,7 @@ export default function App() {
       >
         <Route index element={<Navigate to="/chat" replace />} />
         <Route path="/chat/:conversationId?" element={<ChatPage />} />
+        <Route path="/library" element={<LibraryPage />} />
         <Route
           path="/admin"
           element={

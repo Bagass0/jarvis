@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,6 +24,7 @@ class MessageOut(BaseModel):
     content: str
     thinking: str | None
     model_tag: str | None
+    sources: list[dict[str, Any]] | None = None  # documents cités ([1], [2]…)
     created_at: datetime
 
 
@@ -43,3 +45,4 @@ class ConversationUpdate(BaseModel):
 class SendMessageIn(BaseModel):
     content: str = Field(min_length=1, max_length=100_000)
     model_id: int | None = None  # None = modèle de la conversation, sinon modèle "Fort" par défaut
+    use_library: bool = True  # consulter la base de connaissances

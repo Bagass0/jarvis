@@ -6,7 +6,9 @@ import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, HTTPException, Response, status
+from typing import Annotated, Any
+
+from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile, status
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession
@@ -20,6 +22,7 @@ from app.models.conversation import (
     Message,
     MessageRole,
 )
+from app.models.knowledge import Document, DocumentScope
 from app.models.monitoring import LLMRequest, RequestStatus
 from app.models.user import User
 from app.schemas.conversation import (
@@ -36,6 +39,10 @@ from app.services.llm_service import (
     chat_options,
     resolve_chat_model,
 )
+from app.api.routes.library import report_out
+from app.schemas.knowledge import DocumentOut, UploadResultOut
+from app.schemas.llm import ModelParams
+from app.services import knowledge
 from app.services.monitoring import record_llm_request
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
@@ -117,11 +124,62 @@ async def update_conversation(
 @router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_conversation(conversation_id: int, db: DbSession, user: CurrentUser) -> Response:
     conversation = await _get_owned(db, conversation_id, user)
+    keys = set(
+        (await db.scalars(select(Document.storage_key).where(Document.conversation_id == conversation.id))).all()
+    )
     await db.delete(conversation)
     await db.commit()
+    await knowledge.delete_files_if_unused(db, keys)  # fichiers des pièces jointes
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+# ---------------------------------------------------------------- pièces jointes
+@router.get("/{conversation_id}/attachments", response_model=list[DocumentOut])
+async def list_attachments(conversation_id: int, db: DbSession, user: CurrentUser) -> list[Document]:
+    conversation = await _get_owned(db, conversation_id, user)
+    return list(
+        (
+            await db.scalars(
+                select(Document).where(Document.conversation_id == conversation.id).order_by(Document.id)
+            )
+        ).all()
+    )
+
+
+@router.post("/{conversation_id}/attachments", response_model=UploadResultOut)
+async def add_attachments(
+    conversation_id: int,
+    db: DbSession,
+    user: CurrentUser,
+    files: Annotated[list[UploadFile], File()],
+    modified: Annotated[list[str], Form()] = [],  # noqa: B006
+) -> UploadResultOut:
+    """Joint des fichiers à la conversation : ils sont lus en priorité par le worker."""
+    conversation = await _get_owned(db, conversation_id, user)
+    report = await knowledge.add_uploads(
+        db, files, [], modified, scope=DocumentScope.CONVERSATION, user_id=user.id,
+        conversation_id=conversation.id,
+    )
+    await db.commit()
+    return report_out(report)
+
+
+@router.delete("/{conversation_id}/attachments/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_attachment(
+    conversation_id: int, document_id: int, db: DbSession, user: CurrentUser
+) -> Response:
+    conversation = await _get_owned(db, conversation_id, user)
+    document = await db.get(Document, document_id)
+    if document is None or document.conversation_id != conversation.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Pièce jointe introuvable.")
+    key = document.storage_key
+    await db.delete(document)
+    await db.commit()
+    await knowledge.delete_files_if_unused(db, {key})
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------- chat
 @router.post("/{conversation_id}/messages")
 async def send_message(
     conversation_id: int, payload: SendMessageIn, db: DbSession, user: CurrentUser
@@ -161,6 +219,10 @@ async def send_message(
     ]
     provider = get_llm_provider(model.provider)
     call_options = chat_options(model)
+    num_ctx = ModelParams.model_validate(model.params or {}).num_ctx or 8192
+    previous_question = next(
+        (m.content for m in reversed(history) if m.role == MessageRole.USER), None
+    )
     model_tag, model_info = model.tag, {
         "id": model.id,
         "tag": model.tag,
@@ -176,6 +238,8 @@ async def send_message(
         "provider_name": model.provider.name,
     }
 
+    sources: list[dict[str, Any]] = []
+
     async def save_answer(content: str, thinking: str) -> int:
         async with SessionLocal() as session:
             message = Message(
@@ -184,6 +248,7 @@ async def send_message(
                 content=content,
                 thinking=thinking or None,
                 model_tag=model_tag,
+                sources=sources or None,
             )
             session.add(message)
             await session.commit()
@@ -198,8 +263,27 @@ async def send_message(
         final: ChatChunk | None = None
         outcome, error_text = RequestStatus.CANCELLED, None  # tant qu'on n'est pas allé au bout
         yield sse_event({"type": "start", "model": model_info, "title": title})
+        # Documents : pièces jointes de la conversation + recherche dans la base de connaissances
+        async with SessionLocal() as session:
+            context = await knowledge.build_chat_context(
+                session,
+                conversation_id=conv_id,
+                question=payload.content,
+                previous_question=previous_question,
+                use_library=payload.use_library,
+                num_ctx=num_ctx,
+            )
+        messages = list(llm_messages)
+        if context.text:
+            # Juste avant la question : le modèle lit les documents puis la question
+            messages.insert(len(messages) - 1, {"role": MessageRole.SYSTEM.value, "content": context.text})
+        sources.extend(context.sources)
+        if sources:
+            yield sse_event({"type": "sources", "sources": sources})
+        for notice in context.notices:
+            yield sse_event({"type": "notice", "message": notice})
         try:
-            async for chunk in provider.chat_stream(model_tag, llm_messages, **call_options):
+            async for chunk in provider.chat_stream(model_tag, messages, **call_options):
                 if first_token_ms is None and (chunk.content or chunk.thinking):
                     first_token_ms = (time.perf_counter() - started) * 1000
                 if chunk.done:

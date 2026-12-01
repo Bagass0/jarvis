@@ -26,6 +26,7 @@ from app.models.user import User
 from app.schemas.monitoring import (
     CheckOut,
     DashboardOut,
+    GpuServerOut,
     HealthOut,
     LoadedModelOut,
     MetricOut,
@@ -364,6 +365,109 @@ async def _provider_cards(
     return cards, has_gpu
 
 
+# ---------------------------------------------------------------- GPU (vu par Ollama)
+async def _gpu_servers(
+    db: AsyncSession,
+    now: datetime,
+    since: datetime,
+    bucket: timedelta,
+    index: dict[datetime, int],
+    providers: list[ProviderCardOut],
+    thresholds: dict[str, Thresholds],
+) -> list[GpuServerOut]:
+    """Activité estimée et mémoire GPU des serveurs dont les modèles tournent sur un GPU.
+
+    Fonctionne pour tout GPU, y compris celui d'un Mac : seules des données d'Ollama sont utilisées
+    (mémoire GPU des modèles chargés, durée des générations).
+    """
+    P = ProviderSample
+    gpu_ids = set(
+        (
+            await db.scalars(
+                select(P.provider_id)
+                .where(P.vram_bytes > 0, P.created_at >= now - timedelta(days=7))
+                .distinct()
+            )
+        ).all()
+    )
+    servers = [p for p in providers if p.id in gpu_ids or p.has_gpu]
+    if not servers:
+        return []
+    ids = [p.id for p in servers]
+    size = len(index)
+
+    # Mémoire GPU occupée (moyenne par intervalle). Un intervalle sans relevé reste vide (trou).
+    vram: dict[int, list[float | None]] = {pid: [None] * size for pid in ids}
+    t = _bucket_expr(P.created_at, bucket)
+    for moment, pid, value in (
+        await db.execute(
+            select(t, P.provider_id, func.avg(P.vram_bytes))
+            .where(P.created_at >= since, P.provider_id.in_(ids))
+            .group_by(t, P.provider_id)
+        )
+    ).all():
+        if (i := index.get(moment)) is not None:
+            vram[pid][i] = _num(value, 0)
+    vram_summary = {
+        pid: (average, maximum)
+        for pid, average, maximum in (
+            await db.execute(
+                select(P.provider_id, func.avg(P.vram_bytes), func.max(P.vram_bytes))
+                .where(P.created_at >= since, P.provider_id.in_(ids))
+                .group_by(P.provider_id)
+            )
+        ).all()
+    }
+
+    # Activité : somme des durées de génération / durée de l'intervalle (plafonnée à 100 %)
+    busy: dict[int, list[float]] = {pid: [0.0] * size for pid in ids}
+    bucket_ms = bucket.total_seconds() * 1000
+    t = _bucket_expr(LLMRequest.created_at, bucket)
+    for moment, pid, total in (
+        await db.execute(
+            select(t, LLMRequest.provider_id, func.sum(LLMRequest.duration_ms))
+            .where(LLMRequest.created_at >= since, LLMRequest.provider_id.in_(ids))
+            .group_by(t, LLMRequest.provider_id)
+        )
+    ).all():
+        if (i := index.get(moment)) is not None:
+            busy[pid][i] = min(100.0, float(total) / bucket_ms * 100)
+
+    activity_thr = thresholds["gpu_activity"]
+    result = []
+    for p in servers:
+        activity = [
+            None if vram[p.id][i] is None else round(busy[p.id][i], 1) for i in range(size)
+        ]
+        values = [v for v in activity if v is not None]
+        average = sum(values) / len(values) if values else None
+        within = (
+            sum(1 for v in values if activity_thr.within(v)) * 100 / len(values) if values else None
+        )
+        avg_vram, max_vram = vram_summary.get(p.id, (None, None))
+        current_vram = float(sum(m.vram_bytes for m in p.loaded_models)) if p.online else None
+        result.append(GpuServerOut(
+            provider_id=p.id,
+            provider_name=p.name,
+            is_primary=p.is_primary,
+            metrics=[
+                _metric_out(
+                    "gpu_activity", activity_thr, available=bool(values), value=_num(average, 1),
+                    value_kind="average", average=_num(average, 1),
+                    extreme=max(values) if values else None, status=activity_thr.status(average),
+                    within_pct=_num(within, 1), series=activity,
+                ),
+                _metric_out(
+                    "gpu_vram", thresholds["gpu_vram"], available=avg_vram is not None,
+                    value=current_vram, value_kind="current", average=_num(avg_vram, 0),
+                    extreme=_num(max_vram, 0), status="ok" if avg_vram is not None else "unknown",
+                    within_pct=None, series=vram[p.id],
+                ),
+            ],
+        ))
+    return result
+
+
 # ---------------------------------------------------------------- adéquation des modèles
 _LOADED_MODELS_SQL = text("""
     SELECT s.provider_id,
@@ -470,6 +574,7 @@ async def dashboard(db: AsyncSession, range_key: RangeKey) -> DashboardOut:
     metrics.update(await _llm_metrics(db, since, bucket, index, thresholds))
     providers, has_gpu = await _provider_cards(db, since, bucket, index, thresholds["ollama_latency"])
     models = await _model_fits(db, since, providers, has_gpu, thresholds["speed"])
+    gpu_servers = await _gpu_servers(db, now, since, bucket, index, providers, thresholds)
 
     release = platform.release().lower()
     is_docker_desktop = "linuxkit" in release
@@ -498,12 +603,26 @@ async def dashboard(db: AsyncSession, range_key: RangeKey) -> DashboardOut:
             status=primary.status,
             detail="En ligne" if primary.online else "Injoignable : Jarvis ne peut pas répondre",
         ))
+    gpu_activity = [
+        (server.provider_name, server.metrics[0]) for server in gpu_servers if server.metrics[0].available
+    ]
+    for server_name, metric in gpu_activity:
+        checks.append(CheckOut(
+            key=f"gpu_activity_{server_name}", label=f"Activité du GPU ({server_name})",
+            status=metric.status, detail=metric.description,
+        ))
     for metric in metrics.values():
         if metric.direction is not None and metric.available and metric.status != "unknown":
             checks.append(CheckOut(
                 key=metric.key, label=metric.label, status=metric.status, detail=metric.description
             ))
-    overall = worst(c.status for c in checks)
+    # Le bandeau décrit l'état ACTUEL : une moyenne sur la période (délai, vitesse, erreurs,
+    # activité du GPU) remonte au plus en « Attention », jamais en « problème en cours ».
+    period_keys = {"ttft", "speed", "errors"}
+    live = [c.status for c in checks if c.key not in period_keys and not c.key.startswith("gpu_activity_")]
+    period = [c.status for c in checks if c.key in period_keys or c.key.startswith("gpu_activity_")]
+    period_worst = worst(period)
+    overall = worst([*live, "warning" if period_worst == "critical" else period_worst])
     incidents = await db.scalar(
         select(func.count())
         .select_from(MonitoringEvent)
@@ -547,8 +666,16 @@ async def dashboard(db: AsyncSession, range_key: RangeKey) -> DashboardOut:
             default_warning=METRICS_BY_KEY["ollama_latency"].warning,
             default_critical=METRICS_BY_KEY["ollama_latency"].critical,
         ),
+        gpu_servers=gpu_servers,
         models=models,
-        verdict=compute_verdict(metrics, models, primary_is_cpu_docker, is_docker_desktop, data_hours),
+        verdict=compute_verdict(
+            metrics, models, primary_is_cpu_docker, is_docker_desktop, data_hours, gpu_activity,
+            avg_load_ms=await db.scalar(
+                select(func.avg(LLMRequest.load_ms)).where(
+                    LLMRequest.created_at >= since, LLMRequest.status == RequestStatus.OK
+                )
+            ),
+        ),
     )
 
 

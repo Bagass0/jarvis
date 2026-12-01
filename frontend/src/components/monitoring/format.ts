@@ -56,6 +56,8 @@ export function formatValue(value: number | null | undefined, unit: Unit): strin
       return formatMs(value);
     case 'tps':
       return value == null ? '—' : `${formatNumber(value, 1)} tok/s`;
+    case 'bytes':
+      return formatSize(value);
     case 'bytes_per_s':
       return formatRate(value);
     case 'celsius':
@@ -65,6 +67,13 @@ export function formatValue(value: number | null | undefined, unit: Unit): strin
   }
 }
 
+export function formatSize(bytes: number | null | undefined): string {
+  if (bytes == null) return '—';
+  if (bytes === 0) return '0 Go';
+  const gb = bytes / 1024 ** 3;
+  return gb >= 1 ? `${formatNumber(gb, gb < 10 ? 1 : 0)} Go` : `${formatNumber(bytes / 1024 ** 2)} Mo`;
+}
+
 /** Graduation d'axe : courte (l'unité figure dans le titre ou l'infobulle). */
 export function formatAxis(value: number, unit: Unit): string {
   switch (unit) {
@@ -72,6 +81,8 @@ export function formatAxis(value: number, unit: Unit): string {
       return `${formatNumber(value)} %`;
     case 'ms':
       return value >= 1000 ? `${formatNumber(value / 1000)} s` : `${formatNumber(value)} ms`;
+    case 'bytes':
+      return `${formatNumber(value / 1024 ** 3, value < 10 * 1024 ** 3 && value % 1024 ** 3 !== 0 ? 1 : 0)} Go`;
     case 'bytes_per_s':
       return formatRate(value).replace('/s', '');
     case 'celsius':

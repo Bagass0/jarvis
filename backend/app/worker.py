@@ -2,8 +2,10 @@
 
     python -m app.worker
 
-Une tâche à la fois, dans l'ordre d'arrivée. Aujourd'hui : téléchargement de modèles.
-Demain (phase 2) : indexation des dossiers de contexte.
+Une tâche à la fois, par priorité puis par ordre d'arrivée : téléchargements de modèles et
+indexation des documents (les pièces jointes du chat passent avant les imports de dossiers).
+Les synchronisations de NAS ont leur propre file, en parallèle : la lecture d'un gros partage ne
+bloque pas l'indexation (ni les pièces jointes du chat).
 """
 
 import asyncio
@@ -21,8 +23,10 @@ from app.llm.registry import get_llm_provider
 from app.models.job import Job, JobKind, JobStatus
 from app.models.llm import LLMModel, Provider
 from app.models.monitoring import EventLevel
+from app.services.knowledge import KnowledgeError, index_document
 from app.services.llm_service import apply_model_info
 from app.services.monitoring import Monitor, log_event
+from app.services.sync import SyncError, run_sync, scheduler_loop
 
 logger = logging.getLogger("jarvis.worker")
 
@@ -49,13 +53,13 @@ async def requeue_interrupted() -> None:
             logger.info("%d tâche(s) interrompue(s) remise(s) en file", result.rowcount)
 
 
-async def claim_next() -> tuple[int, JobKind, dict[str, Any]] | None:
+async def claim_next(kinds: set[JobKind]) -> tuple[int, JobKind, dict[str, Any]] | None:
     """Prend la plus ancienne tâche en attente (verrou : sûr avec plusieurs workers)."""
     async with SessionLocal() as db:
         job = await db.scalar(
             select(Job)
-            .where(Job.status == JobStatus.QUEUED)
-            .order_by(Job.id)
+            .where(Job.status == JobStatus.QUEUED, Job.kind.in_(kinds))
+            .order_by(Job.priority.desc(), Job.id)
             .with_for_update(skip_locked=True)
             .limit(1)
         )
@@ -135,7 +139,36 @@ async def run_pull_model(job_id: int, payload: dict[str, Any]) -> None:
     await log_event(EventLevel.INFO, provider.name, f"Modèle {tag} téléchargé.")
 
 
-HANDLERS = {JobKind.PULL_MODEL: run_pull_model}
+async def run_index_document(job_id: int, payload: dict[str, Any]) -> None:
+    try:
+        await index_document(int(payload["document_id"]))
+    except KnowledgeError as exc:
+        raise ProviderError(str(exc)) from exc  # même traitement : tâche en erreur, message lisible
+
+
+async def run_sync_source(job_id: int, payload: dict[str, Any]) -> None:
+    last_save = 0.0
+
+    async def progress(value: dict[str, Any]) -> None:
+        nonlocal last_save
+        now = time.monotonic()
+        if now - last_save >= PROGRESS_EVERY_SECONDS or value.get("completed") is None:
+            last_save = now
+            await save_progress(job_id, value)  # lève JobCancelled si annulée
+
+    try:
+        await run_sync(int(payload["source_id"]), progress)
+    except SyncError as exc:
+        raise ProviderError(str(exc)) from exc
+
+
+HANDLERS = {
+    JobKind.PULL_MODEL: run_pull_model,
+    JobKind.INDEX_DOCUMENT: run_index_document,
+    JobKind.SYNC_SOURCE: run_sync_source,
+}
+SYNC_KINDS = {JobKind.SYNC_SOURCE}
+MAIN_KINDS = set(JobKind) - SYNC_KINDS
 
 
 async def run_job(job_id: int, kind: JobKind, payload: dict[str, Any]) -> None:
@@ -147,9 +180,10 @@ async def run_job(job_id: int, kind: JobKind, payload: dict[str, Any]) -> None:
     except ProviderError as exc:
         logger.warning("✖ tâche %d : %s", job_id, exc)
         await finish(job_id, JobStatus.ERROR, str(exc))
-        await log_event(
-            EventLevel.ERROR, "téléchargements", f"Échec de {payload.get('tag', '?')} : {exc}"
-        )
+        if kind == JobKind.PULL_MODEL:
+            await log_event(
+                EventLevel.ERROR, "téléchargements", f"Échec de {payload.get('tag', '?')} : {exc}"
+            )
         return
     except Exception as exc:  # noqa: BLE001 - une tâche en échec ne doit pas arrêter le worker
         logger.exception("✖ tâche %d : erreur inattendue", job_id)
@@ -158,11 +192,10 @@ async def run_job(job_id: int, kind: JobKind, payload: dict[str, Any]) -> None:
     await finish(job_id, JobStatus.DONE)
 
 
-async def job_loop() -> None:
-    await requeue_interrupted()
+async def job_loop(kinds: set[JobKind]) -> None:
     while True:
         try:
-            claimed = await claim_next()
+            claimed = await claim_next(kinds)
         except Exception:  # noqa: BLE001 - BDD momentanément indisponible : on réessaie
             logger.exception("Lecture de la file impossible, nouvel essai dans 5 s")
             await asyncio.sleep(5)
@@ -177,8 +210,10 @@ async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # pas une ligne par appel à Ollama
     logger.info("Worker Jarvis démarré")
-    # Les deux boucles tournent en parallèle : un long téléchargement ne bloque pas les relevés.
-    await asyncio.gather(job_loop(), Monitor().run())
+    await requeue_interrupted()
+    # Les boucles tournent en parallèle : un long téléchargement ne bloque pas les relevés,
+    # une synchronisation de NAS ne bloque pas l'indexation.
+    await asyncio.gather(job_loop(MAIN_KINDS), job_loop(SYNC_KINDS), scheduler_loop(), Monitor().run())
 
 
 if __name__ == "__main__":

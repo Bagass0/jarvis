@@ -18,6 +18,8 @@ from app.db.base import Base, TimestampMixin, str_enum
 
 class JobKind(StrEnum):
     PULL_MODEL = "pull_model"  # payload : provider_id, tag, model_id
+    INDEX_DOCUMENT = "index_document"  # payload : document_id
+    SYNC_SOURCE = "sync_source"  # payload : source_id
 
 
 class JobStatus(StrEnum):
@@ -40,6 +42,8 @@ class Job(TimestampMixin, Base):
     status: Mapped[JobStatus] = mapped_column(
         str_enum(JobStatus), default=JobStatus.QUEUED, index=True
     )
+    # Plus grand = traité d'abord (ex. : pièce jointe du chat avant un import de milliers de fichiers)
+    priority: Mapped[int] = mapped_column(default=0, server_default="0")
     # Progression libre selon le type de tâche (ex : {"status", "completed", "total"})
     progress: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     error: Mapped[str | None] = mapped_column(Text)

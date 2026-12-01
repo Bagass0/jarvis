@@ -11,11 +11,20 @@ import Typography from '@mui/material/Typography';
 import { useTheme } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { DragEvent } from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link as RouterLink, useNavigate, useParams } from 'react-router';
 
 import { streamSSE } from '../api/client';
 import { createConversation, fetchConversation, fetchModels } from '../api/endpoints';
+import {
+  deleteAttachment,
+  fetchAttachments,
+  fetchLibraryStats,
+  isPending,
+  type Source,
+  uploadAttachments,
+} from '../api/knowledge';
 import type { ChatEvent } from '../api/types';
 import ChatInput from '../components/chat/ChatInput';
 import ConversationSidebar from '../components/chat/ConversationSidebar';
@@ -23,7 +32,8 @@ import MessageBubble, { type DisplayMessage } from '../components/chat/MessageBu
 import ModelSelector from '../components/chat/ModelSelector';
 import JarvisLogo from '../components/layout/JarvisLogo';
 import { hasRole, useAuthStore } from '../stores/auth';
-import { errorMessage } from '../stores/notify';
+import { useChatPrefs } from '../stores/chatPrefs';
+import { errorMessage, useNotify } from '../stores/notify';
 
 /** Réponse en cours de génération (affichée avant d'être relue depuis le serveur). */
 interface LiveExchange {
@@ -32,6 +42,8 @@ interface LiveExchange {
   content: string;
   thinking: string;
   modelTag: string | null;
+  sources: Source[];
+  notices: string[];
 }
 
 const SUGGESTIONS = [
@@ -49,6 +61,10 @@ export default function ChatPage() {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const notify = useNotify((s) => s.notify);
+  const { useLibrary, setUseLibrary } = useChatPrefs();
+  const [uploading, setUploading] = useState(0);
+  const [dragging, setDragging] = useState(false);
 
   const modelsQuery = useQuery({ queryKey: ['models'], queryFn: fetchModels });
   const conversationQuery = useQuery({
@@ -56,6 +72,17 @@ export default function ChatPage() {
     queryFn: () => fetchConversation(activeId!),
     enabled: activeId !== null,
   });
+  // Pièces jointes de la conversation (suivies pendant leur lecture)
+  const attachmentsQuery = useQuery({
+    queryKey: ['attachments', activeId],
+    queryFn: () => fetchAttachments(activeId!),
+    enabled: activeId !== null,
+    refetchInterval: (q) => (q.state.data?.some(isPending) ? 1500 : false),
+  });
+  const attachments = activeId !== null ? (attachmentsQuery.data ?? []) : [];
+  // La base de connaissances contient-elle des documents ? (sinon, pas d'interrupteur)
+  const libraryStats = useQuery({ queryKey: ['library', 'stats'], queryFn: fetchLibraryStats });
+  const libraryAvailable = (libraryStats.data?.ready ?? 0) > 0;
 
   const [selectedModelId, setSelectedModelId] = useState<number | null>(null);
   const [live, setLive] = useState<LiveExchange | null>(null);
@@ -92,6 +119,7 @@ export default function ChatPage() {
       content: m.content,
       thinking: m.thinking,
       modelTag: m.model_tag,
+      sources: m.sources,
     }));
   if (live && live.convId === activeId) {
     const last = serverMessages.at(-1);
@@ -106,6 +134,8 @@ export default function ChatPage() {
       thinking: live.thinking || null,
       modelTag: live.modelTag,
       streaming: true,
+      sources: live.sources,
+      notices: live.notices,
     });
   }
   const streaming = live !== null;
@@ -119,6 +149,51 @@ export default function ChatPage() {
     if (nearBottom || !live) el.scrollTop = el.scrollHeight;
   }, [items.length, lastLength, activeId, live]);
 
+  // ---------------------------------------------------------------- pièces jointes
+  /** Conversation courante, créée si besoin (une pièce jointe peut précéder le premier message). */
+  async function ensureConversation(): Promise<number> {
+    if (activeId !== null) return activeId;
+    const conversation = await createConversation({ model_id: effectiveModelId });
+    navigate(`/chat/${conversation.id}`);
+    queryClient.invalidateQueries({ queryKey: ['conversations'] });
+    return conversation.id;
+  }
+
+  async function attach(files: File[]) {
+    if (files.length === 0) return;
+    setUploading((n) => n + files.length);
+    try {
+      const convId = await ensureConversation();
+      const result = await uploadAttachments(convId, files);
+      if (result.skipped.length) {
+        notify(result.skipped.map((s) => `${s.path} : ${s.reason}`).join(' — '), 'warning');
+      } else if (result.duplicates.length) {
+        notify('Ce fichier est déjà joint à la conversation.', 'info');
+      }
+      await queryClient.invalidateQueries({ queryKey: ['attachments', convId] });
+    } catch (err) {
+      notify(errorMessage(err), 'error');
+    } finally {
+      setUploading((n) => n - files.length);
+    }
+  }
+
+  async function removeAttachment(id: number) {
+    if (activeId === null) return;
+    try {
+      await deleteAttachment(activeId, id);
+      await queryClient.invalidateQueries({ queryKey: ['attachments', activeId] });
+    } catch (err) {
+      notify(errorMessage(err), 'error');
+    }
+  }
+
+  function onDrop(event: DragEvent) {
+    event.preventDefault();
+    setDragging(false);
+    attach(Array.from(event.dataTransfer.files));
+  }
+
   // ---------------------------------------------------------------- envoi
   async function send(text: string) {
     if (streaming) return;
@@ -131,19 +206,23 @@ export default function ChatPage() {
         convId = conversation.id;
         navigate(`/chat/${conversation.id}`);
       }
-      setLive({ convId, userContent: text, content: '', thinking: '', modelTag: null });
+      setLive({ convId, userContent: text, content: '', thinking: '', modelTag: null, sources: [], notices: [] });
 
       const controller = new AbortController();
       abortRef.current = controller;
       const events = streamSSE<ChatEvent>(
         `/conversations/${convId}/messages`,
-        { content: text, model_id: effectiveModelId },
+        { content: text, model_id: effectiveModelId, use_library: useLibrary && libraryAvailable },
         controller.signal,
       );
       for await (const event of events) {
         if (event.type === 'start') {
           setLive((s) => s && { ...s, modelTag: event.model.tag });
           queryClient.invalidateQueries({ queryKey: ['conversations'] });
+        } else if (event.type === 'sources') {
+          setLive((s) => s && { ...s, sources: event.sources });
+        } else if (event.type === 'notice') {
+          setLive((s) => s && { ...s, notices: [...s.notices, event.message] });
         } else if (event.type === 'thinking') {
           setLive((s) => s && { ...s, thinking: s.thinking + event.content });
         } else if (event.type === 'token') {
@@ -193,7 +272,39 @@ export default function ChatPage() {
         <Box sx={{ borderRight: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>{sidebar}</Box>
       )}
 
-      <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+      <Box
+        sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}
+        onDragOver={(e) => {
+          if (Array.from(e.dataTransfer.types).includes('Files')) {
+            e.preventDefault();
+            setDragging(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
+        }}
+        onDrop={onDrop}
+      >
+        {dragging && (
+          <Box
+            sx={{
+              position: 'absolute',
+              inset: 8,
+              zIndex: 10,
+              border: 2,
+              borderStyle: 'dashed',
+              borderColor: 'primary.main',
+              borderRadius: 3,
+              bgcolor: 'background.paper',
+              opacity: 0.95,
+              display: 'grid',
+              placeItems: 'center',
+              pointerEvents: 'none',
+            }}
+          >
+            <Typography variant="h6">Dépose tes fichiers pour les joindre à la conversation</Typography>
+          </Box>
+        )}
         {/* En-tête : titre + choix du modèle */}
         <Stack
           direction="row"
@@ -288,6 +399,13 @@ export default function ChatPage() {
               onStop={() => abortRef.current?.abort()}
               streaming={streaming}
               disabled={noModel}
+              attachments={attachments}
+              uploading={uploading}
+              onAttach={attach}
+              onRemoveAttachment={removeAttachment}
+              useLibrary={useLibrary}
+              onToggleLibrary={setUseLibrary}
+              libraryAvailable={libraryAvailable}
             />
           </Container>
         </Box>

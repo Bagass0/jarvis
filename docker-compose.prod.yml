@@ -70,6 +70,8 @@ services:
       CATALOG_PROFILE: prod
       POSTGRES_HOST: db
       OLLAMA_BASE_URL: http://ollama:11434
+    volumes:
+      - documents_data:/data/documents # base de connaissances et pièces jointes
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 10s
@@ -96,6 +98,7 @@ services:
       OLLAMA_BASE_URL: http://ollama:11434
       HOST_PROC_PATH: /host/proc
     volumes:
+      - documents_data:/data/documents
       - /proc:/host/proc:ro # monitoring : débit réseau du serveur (lecture seule)
     deploy:
       resources:
@@ -120,3 +123,4 @@ services:
 volumes:
   db_data:
   ollama_models:
+  documents_data: # documents envoyés dans Jarvis — à sauvegarder avec la base

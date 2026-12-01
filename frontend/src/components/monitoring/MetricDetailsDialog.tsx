@@ -31,6 +31,7 @@ const UNIT_SUFFIX: Record<Unit, string> = {
   percent: '%',
   ms: 'ms',
   tps: 'tok/s',
+  bytes: 'o',
   bytes_per_s: 'o/s',
   celsius: '°C',
   count: '',

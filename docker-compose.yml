@@ -75,6 +75,7 @@ services:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:
       - ./backend:/app # code monté : rechargement automatique à chaque sauvegarde
+      - documents_data:/data/documents # fichiers de la base de connaissances et pièces jointes
     extra_hosts:
       - "host.docker.internal:host-gateway" # = le Mac, pour joindre « Ollama Mac (GPU) »
     healthcheck:
@@ -101,6 +102,7 @@ services:
       HOST_PROC_PATH: /host/proc
     volumes:
       - ./backend:/app
+      - documents_data:/data/documents
       # /proc de la machine (lecture seule) : débit réseau de la machine pour le monitoring.
       # Sur Mac, c'est la machine virtuelle de Docker.
       - /proc:/host/proc:ro
@@ -129,3 +131,4 @@ services:
 volumes:
   db_data:
   ollama_models:
+  documents_data: # documents envoyés dans Jarvis (base de connaissances, pièces jointes)

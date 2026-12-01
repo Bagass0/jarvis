@@ -105,3 +105,14 @@ def test_bucket_start_aligns_like_date_bin() -> None:
     moment = datetime(2026, 11, 30, 15, 7, 42, tzinfo=UTC)
     assert bucket_start(moment, timedelta(minutes=10)) == datetime(2026, 11, 30, 15, 0, tzinfo=UTC)
     assert bucket_start(moment, timedelta(hours=12)) == datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+
+
+def test_verdict_explains_slow_start_and_busy_gpu() -> None:
+    slow = {"ttft": _metric("ttft", value=17000.0, status="critical")}
+    busy_gpu = _metric("gpu_activity", within_pct=60.0, extreme=100.0, status="warning")
+    verdict = compute_verdict(slow, [], False, True, 24, [("Ollama Mac (GPU)", busy_gpu)], avg_load_ms=8000)
+    titles = [f.title for f in verdict.findings]
+    assert "Les réponses mettent du temps à démarrer" in titles
+    assert any("GPU très sollicité" in t for t in titles)
+    slow_finding = next(f for f in verdict.findings if f.title.startswith("Les réponses"))
+    assert "8 s de chargement" in slow_finding.detail

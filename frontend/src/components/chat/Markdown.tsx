@@ -6,7 +6,7 @@ import remarkGfm from 'remark-gfm';
 const markdownSx: SxProps<Theme> = {
   wordBreak: 'break-word',
   lineHeight: 1.65,
-  '& > :first-child': { mt: 0 },
+  '& > :first-of-type': { mt: 0 },
   '& > :last-child': { mb: 0 },
   '& p': { my: 1 },
   '& h1, & h2, & h3, & h4': { mt: 2, mb: 1, lineHeight: 1.3 },
@@ -47,7 +47,9 @@ const markdownSx: SxProps<Theme> = {
 export default function Markdown({ children }: { children: string }) {
   return (
     <Box sx={markdownSx}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{children}</ReactMarkdown>
+      {/* Les modèles écrivent parfois <br> dans les tableaux : le HTML n'est pas interprété
+          (sécurité), on le remplace donc par un séparateur lisible. */}
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{children.replace(/<br\s*\/?>/gi, ' · ')}</ReactMarkdown>
     </Box>
   );
 }

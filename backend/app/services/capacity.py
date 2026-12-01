@@ -53,7 +53,8 @@ def model_fit(
         status = speed.status(tokens_per_second)
         levels.append(status)
         suffix = {"critical": " : trop lent pour un usage confortable.", "warning": " : un peu lent."}
-        reasons.append(f"{tokens_per_second:.1f} tok/s en moyenne{suffix.get(status, '.')}")
+        speed = f"{tokens_per_second:.1f}".replace(".", ",")  # notation française
+        reasons.append(f"{speed} tok/s en moyenne{suffix.get(status, '.')}")
 
     if not levels and gpu_share is None:
         return "unknown", "Pas encore utilisé", ["Aucune donnée sur la période."]
@@ -77,6 +78,8 @@ def compute_verdict(
     primary_is_cpu_docker: bool,
     is_docker_desktop: bool,
     data_hours: float,
+    gpu_activity: list[tuple[str, MetricOut]] | None = None,
+    avg_load_ms: float | None = None,
 ) -> VerdictOut:
     """Faut-il faire évoluer la machine ? Synthèse des signaux de saturation sur la période."""
     findings: list[FindingOut] = []
@@ -130,6 +133,32 @@ def compute_verdict(
             detail=f"Jusqu'à {m.extreme:.0f} °C : au-delà de ~85 °C, le GPU ralentit.",
             advice="Vérifier la ventilation de la machine.",
         ))
+
+    if (m := metric("ttft")) and m.status in ("warning", "critical") and m.value is not None:
+        loading = (
+            f", dont {avg_load_ms / 1000:.0f} s de chargement du modèle en mémoire"
+            if avg_load_ms and avg_load_ms >= 1000
+            else ""
+        )
+        findings.append(FindingOut(
+            level="warning",
+            title="Les réponses mettent du temps à démarrer",
+            detail=f"{m.value / 1000:.0f} s en moyenne avant le premier mot{loading}.",
+            advice="Garder les modèles plus longtemps en mémoire (réglage « Garder en mémoire » dans "
+            "Administration › Modèles, au prix de mémoire occupée), utiliser « Rapide » pour les "
+            "questions simples, ou un modèle plus petit.",
+        ))
+
+    for server_name, m in gpu_activity or []:
+        if m.within_pct is not None and m.within_pct < 80:
+            findings.append(FindingOut(
+                level="critical" if m.status == "critical" else "warning",
+                title=f"GPU très sollicité sur « {server_name} »",
+                detail=f"Activité au-dessus de {m.warning:g} % pendant {100 - m.within_pct:.0f} % du "
+                f"temps (maximum {_pct(m.extreme)}) : les demandes attendent leur tour.",
+                advice="Un GPU plus puissant, des modèles plus petits pour les tâches simples "
+                "(bouton « Rapide »), ou un deuxième serveur Ollama pour répartir la charge.",
+            ))
 
     for model in models:
         if model.status in ("warning", "critical"):

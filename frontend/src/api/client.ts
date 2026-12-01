@@ -10,7 +10,7 @@ export class ApiError extends Error {
   }
 }
 
-function authHeaders(): Record<string, string> {
+export function authHeaders(): Record<string, string> {
   const token = useAuthStore.getState().token;
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
@@ -34,7 +34,7 @@ async function toApiError(response: Response): Promise<ApiError> {
 interface RequestOptions {
   method?: string;
   json?: unknown;
-  form?: URLSearchParams;
+  form?: URLSearchParams | FormData; // FormData : envoi de fichiers (multipart)
   signal?: AbortSignal;
 }
 

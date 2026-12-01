@@ -21,7 +21,8 @@ CMD ["sh", "scripts/entrypoint.sh", "dev"]
 
 # ---------------------------------------------------------------- prod
 FROM base AS prod
-RUN useradd --create-home --uid 1000 jarvis
+RUN useradd --create-home --uid 1000 jarvis \
+    && mkdir -p /data/documents && chown jarvis:jarvis /data/documents
 COPY --chown=jarvis:jarvis . .
 USER jarvis
 EXPOSE 8000

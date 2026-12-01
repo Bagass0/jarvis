@@ -14,8 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.monitoring import MonitoringThreshold
 
-Section = Literal["machine", "ia", "serveurs"]
-Unit = Literal["percent", "ms", "tps", "bytes_per_s", "celsius", "count"]
+Section = Literal["machine", "gpu", "ia", "serveurs"]
+Unit = Literal["percent", "ms", "tps", "bytes", "bytes_per_s", "celsius", "count"]
 Direction = Literal["above", "below"]
 Status = Literal["ok", "warning", "critical", "unknown"]
 
@@ -54,6 +54,14 @@ METRICS: tuple[MetricDef, ...] = (
               "above", 85, 95),
     MetricDef("gpu_temp", "machine", "Température GPU", "celsius",
               "Au-delà de ~85 °C, le GPU ralentit pour se protéger.", "above", 80, 88),
+    # --- GPU vu par Ollama (par serveur) : fonctionne aussi pour le GPU d'un Mac
+    MetricDef("gpu_activity", "gpu", "Activité du GPU", "percent",
+              "Part du temps où le GPU calcule des réponses, estimée à partir de la durée des "
+              "générations (chargement compris). Au-delà de 70 % en continu, les demandes "
+              "commencent à attendre leur tour.", "above", 70, 90),
+    MetricDef("gpu_vram", "gpu", "Mémoire GPU utilisée", "bytes",
+              "Mémoire GPU occupée par les modèles chargés, telle que rapportée par Ollama. "
+              "Un modèle qui ne tient pas entièrement déborde sur le processeur (voir « Modèles »)."),
     # --- IA : ce que vivent les utilisateurs
     MetricDef("ttft", "ia", "Délai avant le 1er mot", "ms",
               "Temps entre l'envoi d'un message et le premier mot affiché, chargement du modèle compris.",

@@ -4,7 +4,7 @@ import { api } from './client';
 export type RangeKey = '15m' | '24h' | '7d' | '30d' | '90d';
 export type EventLevel = 'info' | 'warning' | 'error';
 export type Status = 'ok' | 'warning' | 'critical' | 'unknown';
-export type Unit = 'percent' | 'ms' | 'tps' | 'bytes_per_s' | 'celsius' | 'count';
+export type Unit = 'percent' | 'ms' | 'tps' | 'bytes' | 'bytes_per_s' | 'celsius' | 'count';
 export type Direction = 'above' | 'below';
 
 export interface MonitoringEvent {
@@ -17,7 +17,7 @@ export interface MonitoringEvent {
 
 export interface Metric {
   key: string;
-  section: 'machine' | 'ia' | 'serveurs';
+  section: 'machine' | 'gpu' | 'ia' | 'serveurs';
   label: string;
   unit: Unit;
   description: string;
@@ -59,6 +59,13 @@ export interface ProviderCard {
   loaded_models: LoadedModelInfo[];
   latency_series: (number | null)[];
   memory_series: (number | null)[];
+}
+
+export interface GpuServer {
+  provider_id: number;
+  provider_name: string;
+  is_primary: boolean;
+  metrics: Metric[]; // gpu_activity, gpu_vram
 }
 
 export interface ModelFit {
@@ -130,6 +137,7 @@ export interface Dashboard {
   metrics: Metric[];
   providers: ProviderCard[];
   provider_latency: ThresholdInfo; // seuils du temps de réponse des serveurs Ollama
+  gpu_servers: GpuServer[]; // serveurs dont les modèles tournent sur un GPU (vu par Ollama)
   models: ModelFit[];
   verdict: Verdict;
 }

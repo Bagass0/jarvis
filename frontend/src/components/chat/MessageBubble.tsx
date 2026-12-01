@@ -9,8 +9,10 @@ import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 
+import type { Source } from '../../api/knowledge';
 import JarvisLogo from '../layout/JarvisLogo';
 import Markdown from './Markdown';
+import SourcesList from './SourcesList';
 
 export interface DisplayMessage {
   key: string;
@@ -19,6 +21,8 @@ export interface DisplayMessage {
   thinking: string | null;
   modelTag: string | null;
   streaming?: boolean;
+  sources?: Source[] | null; // documents consultés / cités
+  notices?: string[]; // ex. : pièce jointe illisible, recherche indisponible
 }
 
 function ThinkingBlock({ text, active }: { text: string; active: boolean }) {
@@ -86,7 +90,15 @@ export default function MessageBubble({ message }: { message: DisplayMessage }) 
             <Typography variant="body2">Jarvis charge le modèle et réfléchit…</Typography>
           </Stack>
         )}
+        {message.notices?.map((notice) => (
+          <Typography key={notice} variant="caption" color="warning.main" component="div" sx={{ mb: 0.75 }}>
+            ⚠ {notice}
+          </Typography>
+        ))}
         {message.content && <Markdown>{message.content}</Markdown>}
+        {message.sources && message.sources.length > 0 && (
+          <SourcesList sources={message.sources} content={message.content} streaming={message.streaming} />
+        )}
         {message.modelTag && !message.streaming && (
           <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mt: 0.5 }}>
             {message.modelTag}

@@ -1,5 +1,6 @@
 import AdminPanelSettingsRoundedIcon from '@mui/icons-material/AdminPanelSettingsRounded';
 import ChatRoundedIcon from '@mui/icons-material/ChatRounded';
+import LibraryBooksRoundedIcon from '@mui/icons-material/LibraryBooksRounded';
 import LogoutRoundedIcon from '@mui/icons-material/LogoutRounded';
 import Avatar from '@mui/material/Avatar';
 import Divider from '@mui/material/Divider';
@@ -58,6 +59,12 @@ export default function UserMenu() {
             <ChatRoundedIcon fontSize="small" />
           </ListItemIcon>
           Chat
+        </MenuItem>
+        <MenuItem onClick={() => go('/library')} sx={{ display: { sm: 'none' } }}>
+          <ListItemIcon>
+            <LibraryBooksRoundedIcon fontSize="small" />
+          </ListItemIcon>
+          Base de connaissances
         </MenuItem>
         {hasRole(user, 'admin') && (
           <MenuItem onClick={() => go('/admin')} sx={{ display: { sm: 'none' } }}>

@@ -70,8 +70,7 @@ export default function HealthBanner({ health, range }: { health: Health; range:
             {health.headline}
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            {health.checks_ok} mesure{health.checks_ok > 1 ? 's' : ''} sur {health.checks_total} au vert en ce
-            moment
+            {health.checks_ok} vérification{health.checks_ok > 1 ? 's' : ''} sur {health.checks_total} au vert
           </Typography>
         </Box>
       </Stack>

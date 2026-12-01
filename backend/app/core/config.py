@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     # /proc de la machine hôte monté dans le worker (ex : /host/proc) : sert au débit réseau
     host_proc_path: str | None = None
 
+    # --- Base de connaissances (RAG) ---
+    documents_dir: str = "/data/documents"  # fichiers envoyés (volume Docker)
+    max_upload_mb: int = 100  # taille maximale d'un fichier
+
     # Origines autorisées (séparées par des virgules)
     cors_origins: str = "http://localhost:5173"
 

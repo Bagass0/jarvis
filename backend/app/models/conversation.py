@@ -1,7 +1,9 @@
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 from sqlalchemy import DateTime, Enum, ForeignKey, String, Text, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin
@@ -45,3 +47,5 @@ class Message(TimestampMixin, Base):
     thinking: Mapped[str | None] = mapped_column(Text)
     # Tag du modèle ayant produit la réponse (conservé même si le modèle est supprimé)
     model_tag: Mapped[str | None] = mapped_column(String(200))
+    # Sources citées (passages des dossiers, pièces jointes) : [{"n", "document_id", "name", …}]
+    sources: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)

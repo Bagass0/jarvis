@@ -17,7 +17,7 @@ données et les choix techniques. Pour installer et utiliser l'application, voir
 9. [Configuration](#9-configuration)
 10. [Scalabilité](#10-scalabilité)
 11. [Sécurité](#11-sécurité)
-12. [Phase 2 : contexte et RAG (conception)](#12-phase-2--contexte-et-rag-conception)
+12. [Base de connaissances (RAG)](#12-base-de-connaissances-rag)
 13. [Recettes de développement](#13-recettes-de-développement)
 14. [Monitoring](#14-monitoring)
 
@@ -74,6 +74,7 @@ données et les choix techniques. Pour installer et utiliser l'application, voir
 | Base | **PostgreSQL 17 + pgvector** | image `pgvector/pgvector:pg17` | Une seule base pour les données ET les vecteurs du RAG |
 | Client LLM | `ollama` (Python officiel) | 0.6 | Chat, embeddings, pull, show, delete |
 | Auth | PyJWT + pwdlib (Argon2) | 2.15 / 0.4 | JWT standard, hachage recommandé par l'OWASP |
+| Accès NAS | `smbprotocol` (`smbclient`) + `cryptography` | 1.17 / 50 | Client SMB 2/3 en Python pur : lit un partage sans le monter (pas de privilèges Docker) ; mot de passe chiffré (Fernet) |
 | Frontend | **React 19 + TypeScript 7 + Vite 8** | | Écosystème, typage, build rapide |
 | UI | **Material UI (MUI) 9** | | Composants complets, thème clair/sombre |
 | Données serveur | TanStack Query 5 | | Cache, rechargement, état de chargement |
@@ -109,18 +110,18 @@ jarvis/
 │   └── app/
 │       ├── main.py            # création de l'app FastAPI
 │       ├── seed.py            # superAdmin, serveurs Ollama de la config, catalogue
-│       ├── worker.py          # tâches de fond (téléchargements) + relevés de monitoring
+│       ├── worker.py          # tâches de fond (téléchargements, indexation, synchro NAS) + monitoring
 │       ├── catalog.yaml       # modèles proposés au 1er démarrage (profils dev / prod)
-│       ├── core/              # config (.env), sécurité (JWT, mots de passe)
+│       ├── core/              # config (.env), sécurité (JWT, mots de passe), crypto (secrets en base)
 │       ├── db/                # moteur SQLAlchemy, base déclarative
 │       ├── models/            # tables : users, llm_*, conversations, messages, jobs, monitoring_*
 │       ├── schemas/           # schémas Pydantic (entrées / sorties de l'API)
-│       ├── services/          # logique métier (choix du modèle, bascule de serveur, file de tâches…)
+│       ├── services/          # logique métier (modèles, bascule, tâches, RAG, synchro NAS `sync.py`…)
 │       ├── llm/               # interface LLMProvider + implémentation Ollama
 │       └── api/
 │           ├── deps.py        # session BDD, utilisateur courant, contrôle des rôles
 │           ├── sse.py         # helpers Server-Sent Events
-│           └── routes/        # auth, models, conversations, admin_*
+│           └── routes/        # auth, models, conversations, library, sources (NAS), admin_*
 │
 └── frontend/
     ├── Dockerfile             # cible « dev » (Vite) · cible finale : build → nginx (prod)
@@ -188,6 +189,21 @@ sur `/api/docs`.
 | PUT / DELETE | `/admin/monitoring/thresholds/{clé}` | superAdmin | Régler / rétablir les seuils d'une mesure |
 | GET | `/admin/monitoring/events` | superAdmin | Journal d'événements (`level`, `limit`, `before_id`) |
 | GET | `/admin/monitoring/requests` | superAdmin | Dernières requêtes au LLM et leurs mesures |
+| GET / POST | `/library/documents` | connecté | Documents de la base / ajout de fichiers et dossiers (multipart : `files`, `paths`, `modified`, `folder`) |
+| GET | `/library/stats` | connecté | Documents prêts, en cours, à vérifier, modèle d'embeddings |
+| DELETE | `/library/documents/{id}` | auteur ou admin | Retirer un document de la base (sauf document synchronisé : 409) |
+| POST | `/library/documents/{id}/reindex` | auteur ou admin | Relire et réindexer un document |
+| POST | `/library/folders/delete` | admin | Retirer un dossier entier (les documents synchronisés sont conservés) |
+| POST | `/library/reindex` | admin | Réindexer (après un changement de modèle d'embeddings, ou les erreurs) |
+| POST | `/library/search` | connecté | « Tester une recherche » : passages trouvés et leurs scores |
+| GET | `/library/sources` | connecté | Sources synchronisées (NAS), état, progression (détails de connexion : admins seulement) |
+| POST | `/library/sources` | admin | Ajouter un NAS (mot de passe chiffré) et lancer la première synchronisation |
+| PATCH / DELETE | `/library/sources/{id}` | admin | Modifier (mot de passe vide = inchangé ; renommage répercuté) / retirer la source et ses documents |
+| POST | `/library/sources/{id}/sync` | admin | Synchroniser maintenant |
+| POST | `/library/sources/browse` | admin | Tester la connexion et lister les sous-dossiers d'un chemin du partage |
+| GET | `/documents/{id}/file` | connecté (pièce jointe : propriétaire) | Ouvrir le fichier d'origine |
+| GET / POST | `/conversations/{id}/attachments` | propriétaire | Pièces jointes de la conversation |
+| DELETE | `/conversations/{id}/attachments/{doc}` | propriétaire | Retirer une pièce jointe |
 | GET / POST | `/admin/users` | admin | Lister / créer des comptes |
 | PATCH | `/admin/users/{id}` | admin | Rôle, activation, mot de passe |
 
@@ -247,8 +263,15 @@ Interface ──POST /pull──► API ──INSERT job (queued)──► table
   enregistrées.
 - Pas de doublon : demander deux fois le même modèle sur le même serveur renvoie la même tâche.
 
-La table `jobs` est générique (`kind` + `payload` JSON) : elle servira aussi à l'indexation des
-dossiers de contexte en phase 2.
+La table `jobs` est générique (`kind` + `payload` JSON) : elle sert aussi à **l'indexation des
+documents** (`index_document`, voir §12) et à la **synchronisation des NAS** (`sync_source`,
+§12.6). Chaque tâche a une **priorité** : une pièce jointe du chat passe avant un import de milliers
+de fichiers, et l'indexation des envois manuels avant celle des fichiers du NAS.
+
+Le worker fait tourner quatre boucles en parallèle (`asyncio.gather`) : la file principale
+(téléchargements, indexation), la file des **synchronisations** (une lecture de NAS qui dure ne
+bloque pas l'indexation, qui démarre au fil des fichiers reçus), le **planificateur** (chaque minute,
+programme les synchronisations arrivées à échéance, sans doublon) et les **relevés de monitoring**.
 
 ### 4.5 Gestion des erreurs
 
@@ -386,10 +409,11 @@ messages
 ├─ role (system|user|assistant)
 ├─ content, thinking
 ├─ model_tag            ← conservé même si le modèle est supprimé
+├─ sources (jsonb)      ← documents cités [1], [2]… (RAG)
 └─ created_at
 
 jobs                    ← file des tâches de fond (worker)
-├─ id, kind ("pull_model"), payload (jsonb : provider_id, tag, model_id)
+├─ id, kind (pull_model|index_document|sync_source), payload (jsonb), priority
 ├─ status (queued|running|done|error|cancelled), progress (jsonb), error
 └─ created_at, started_at, finished_at
 
@@ -404,6 +428,21 @@ monitoring_llm_requests      ← une ligne par réponse générée
    tokens_per_second, load_ms, error, created_at
 monitoring_events            ← journal (level info|warning|error, source, message)
 monitoring_thresholds        ← seuils réglés par un superAdmin (key, warning, critical)
+
+sync_sources                 ← NAS synchronisés (partages SMB)
+├─ name (unique, dossier racine dans la base), host, port, share, username, domain
+├─ password_encrypted (Fernet, clé dérivée de JWT_SECRET), folders (jsonb, vide = tout)
+├─ interval_minutes, enabled, created_by
+└─ last_sync_at, last_status (ok|warning|error|running), last_error, last_stats (jsonb)
+documents                    ← base de connaissances (scope library) et pièces jointes (scope conversation)
+├─ scope, conversation_id (cascade), uploaded_by, path (arborescence), filename, extension
+├─ size_bytes, sha256, storage_key (fichier dans DOCUMENTS_DIR), file_modified_at
+├─ status (queued|processing|ready|empty|error), error, text, char_count, chunk_count, embedding_model
+└─ source_id (sync_sources, cascade), source_path, source_size, source_mtime  ← documents venant d'un NAS
+document_chunks              ← passages indexés (document_id, cascade)
+├─ position, location (« page 3 »…), context (dossier · fichier · emplacement), content
+├─ embedding (vector, sans dimension fixe), embedding_model
+└─ search (tsvector généré : français, sans accents, index GIN)
 ```
 
 - Supprimer un utilisateur supprime ses conversations (`CASCADE`). Supprimer une conversation
@@ -542,6 +581,7 @@ Mac.
 |---|---|
 | `db_data` | Base PostgreSQL |
 | `ollama_models` | Modèles téléchargés (plusieurs Go) : ils survivent aux redémarrages et aux mises à jour |
+| `documents_data` | Documents envoyés dans Jarvis (base de connaissances, pièces jointes) : **à sauvegarder** avec la base |
 
 En mode GPU Mac, les modèles sont stockés par l'application Ollama du Mac (`~/.ollama/models`).
 ⚠️ `docker compose down -v` supprime les volumes, donc la base **et** les modèles du conteneur.
@@ -572,6 +612,8 @@ Toutes les variables sont lues par [core/config.py](backend/app/core/config.py).
 | `API_PROXY_TARGET` | `http://localhost:8000` | Dev : cible du proxy `/api` de Vite (`http://backend:8000` dans Docker) |
 | `MONITORING_INTERVAL_SECONDS` | `10` | Fréquence des relevés de monitoring |
 | `MONITORING_RETENTION_DAYS` | `90` | Conservation des relevés (le journal et les requêtes : 180 jours) |
+| `DOCUMENTS_DIR` | `/data/documents` | Fichiers de la base de connaissances et des pièces jointes (volume `documents_data`) |
+| `MAX_UPLOAD_MB` | `100` | Taille maximale d'un fichier envoyé |
 | `HOST_PROC_PATH` | `/host/proc` (worker) | `/proc` de la machine monté en lecture seule : débit réseau de la machine |
 | `VITE_USE_POLLING` | `true` (Docker) | Vite scrute les fichiers : rechargement fiable du code dans Docker sur Mac |
 
@@ -615,6 +657,8 @@ Toutes les variables sont lues par [core/config.py](backend/app/core/config.py).
 | Réseau (prod) | Seul nginx est exposé. Ollama (qui n'a **aucune authentification**) reste interne |
 | Conteneur backend (prod) | Utilisateur non-root `jarvis` |
 | Secrets | `.env` et `.env.prod` ignorés par git ; modèles `*.example` fournis |
+| Mot de passe des NAS | Chiffré en base (Fernet, clé dérivée de `JWT_SECRET`), jamais renvoyé par l'API ; détails de connexion visibles des seuls admins. Changer `JWT_SECRET` oblige à le ressaisir |
+| Accès aux NAS | Lecture seule (aucune écriture SMB dans le code) ; un compte NAS dédié en lecture seule est recommandé |
 | Swagger | Désactivé en prod |
 
 **À prévoir avant une ouverture sur Internet** : HTTPS (reverse proxy), limitation du nombre de
@@ -622,54 +666,137 @@ tentatives de connexion, éventuellement jeton en cookie `httpOnly` plutôt qu'e
 
 ---
 
-## 12. Phase 2 : contexte et RAG (conception)
+## 12. Base de connaissances (RAG)
 
-Objectif : pouvoir donner à Jarvis des **dossiers et fichiers de contexte** et obtenir des réponses
-fondées sur ces documents, avec leurs sources.
+Jarvis répond à partir des documents de la base de connaissances (devis, contrats, fiches
+fournisseurs, comptes rendus…) et des pièces jointes du chat, en citant ses sources.
 
-### Fonctionnement prévu
+### 12.1 Vue d'ensemble
 
 ```
-Indexation                                      Question
-──────────                                      ────────
-Fichier / dossier                               « Que dit le contrat sur… ? »
-   │ lecture (PDF, DOCX, MD, code…)                │
-   ▼                                               ▼
-Découpage en morceaux (~800 tokens,           embed(question)
-chevauchement ~100)                                │
-   │                                               ▼
-   ▼                                         recherche des k morceaux
-embed(morceaux) — modèle « Embeddings »      les plus proches (pgvector, cosinus)
-   │                                               │
-   ▼                                               ▼
-document_chunks (pgvector)  ───────────────►  prompt = consignes + extraits + question
-                                                   │
-                                                   ▼
-                                     chat_stream → réponse avec citations [fichier, page]
+ENVOI (page Base de connaissances / 📎 du chat)            INDEXATION (worker, en arrière-plan)
+navigateur ──multipart──► API                  table jobs (priorité : pièces jointes d'abord)
+  · fichiers + chemins relatifs                     │
+  · dossiers entiers (arborescence conservée)       ▼
+                    │                          lecture (PDF, Word, PowerPoint, Excel, CSV, texte)
+                    ▼                               ▼
+         fichier copié sous son SHA-256       découpage en passages (~1 400 car., chevauchement)
+         (volume documents_data, dédoublonné)       ▼
+         + ligne `documents` (queued)         vectorisation (modèle d'embeddings, par lots de 16)
+                                                    ▼
+                                              `document_chunks` : texte + vecteur + index plein texte
+
+QUESTION (chat)
+question ──► embeddings ──┐
+                          ├──► recherche hybride (sens + mots-clés, fusion RRF) ──► 8 passages max
+question ──► plein texte ─┘                                                          │
+pièces jointes courtes (entières) ───────────────────────────────────────────────────┤
+                                                                                     ▼
+                       message système « Voici des documents… [1] … [2] … » + question ──► LLM
+                       événements SSE `sources` / `notice` ; sources enregistrées sur la réponse
 ```
 
-### Tables prévues
+### 12.2 Lecture et découpage
 
-- `context_sources` : un dossier ou un ensemble de fichiers (nom, propriétaire, visibilité
-  privée / partagée, **modèle d'embeddings utilisé**, état d'indexation).
-- `documents` : un fichier (chemin, empreinte SHA-256 pour ne réindexer que ce qui change, type,
-  taille).
-- `document_chunks` : un morceau de texte, sa position (page, ligne) et son vecteur
-  `vector(N)`, avec un index HNSW.
-- `conversation_sources` : les sources rattachées à une conversation.
+- [services/extraction.py](backend/app/services/extraction.py) : un document devient des
+  **sections** avec un emplacement citable (« page 3 », « diapositive 4 », « feuille Traiteurs,
+  lignes 2 à 26 », « section Budget »). PDF : `pypdf` ; Word : `python-docx` (paragraphes et
+  tableaux dans l'ordre, titres) ; PowerPoint : `python-pptx` (textes, tableaux, notes) ; Excel :
+  `openpyxl` ; CSV : séparateur détecté (`;` courant en France), encodage UTF-8 ou Windows.
+- **Tableurs** : chaque ligne reprend les en-têtes (« Fournisseur : X · Ville : Lyon · Prix : 48 »),
+  par paquets de 25 lignes. Sans cela, une ligne isolée « Saveurs & Co | Lyon | 48 » perd son sens.
+- **Sans texte** (scan) : statut `empty`, signalé dans « À vérifier » (pas d'OCR pour l'instant).
+- [services/chunking.py](backend/app/services/chunking.py) : passages d'environ 1 400 caractères
+  (≈ 350 tokens), coupés entre paragraphes ou lignes, avec ~200 caractères de chevauchement ; jamais
+  plus de 2 000 caractères.
+- **Contexte du passage** : « Dossier : 2025 › Salon X › Devis · Fichier : traiteur.pdf · page 3 ».
+  Il est vectorisé avec le passage et indexé en plein texte : l'arborescence (année, événement,
+  catégorie) aide la recherche et est montrée au modèle.
 
-### Points d'attention
+### 12.3 Recherche hybride
 
-- **Un index = un modèle d'embeddings.** Les vecteurs de deux modèles différents ne sont pas
-  comparables : changer de modèle d'embeddings impose de réindexer, et l'interface le signalera.
-- **Accès aux dossiers depuis Docker.** Le backend, conteneurisé, ne voit pas le disque du Mac.
-  Les dossiers de contexte devront être **montés en volume**, par exemple
-  `~/JarvisContext:/data/context:ro` en lecture seule. Les chemins saisis dans l'interface seront
-  relatifs à ce point de montage. L'envoi de fichiers par le navigateur fonctionnera sans montage.
-- **Surveillance** : `watchfiles` (déjà installé avec uvicorn) pour réindexer automatiquement un
-  dossier modifié.
-- **Lecture des documents** : `pymupdf` (PDF), `python-docx` (Word), lecture directe pour le texte
-  et le code ; `docling` pour les PDF complexes (tableaux, scans).
+[services/knowledge.py](backend/app/services/knowledge.py) (`search`), une seule requête SQL :
+
+- **Par le sens** : distance cosinus pgvector (`<=>`) entre le vecteur de la question et celui des
+  passages. Avec `qwen3-embedding`, la question est précédée d'une consigne (recommandation du
+  modèle).
+- **Par mots-clés** : index plein texte PostgreSQL en **français, sans accents** (`unaccent` :
+  « hotel » trouve « Hôtel »), en mode « OU » (un passage qui contient plus de mots de la question
+  est mieux classé). Indispensable pour les noms propres, villes et chiffres.
+- **Fusion** des deux classements (Reciprocal Rank Fusion), puis : passages trouvés *uniquement* par
+  le sens et trop éloignés (similarité < 0,25) écartés, **2 passages max par document**
+  (diversité), budget de caractères selon le contexte du modèle.
+- Question courte de suite (« et à Bordeaux ? ») : la question précédente est ajoutée à la
+  recherche.
+- La recherche par le sens est exacte (pas d'index HNSW) : la colonne `vector` n'a pas de dimension
+  fixe, pour pouvoir changer de modèle d'embeddings. Rapide jusqu'à ~100 000 passages ; au-delà,
+  ajouter un index HNSW sur la dimension du modèle choisi.
+
+### 12.4 Construction du contexte du chat
+
+`build_chat_context` : ~40 % du contexte du modèle (`num_ctx`) pour les **pièces jointes entières**,
+~35 % pour les **passages trouvés**. Une pièce jointe trop longue est interrogée par passages,
+comme la base. Le tout est inséré comme message système juste avant la question, avec des consignes
+(citer [n], ne rien inventer, signaler les documents anciens). Les avis éventuels (pièce jointe
+illisible, modèle d'embeddings absent…) sont envoyés au navigateur (`notice`) sans bloquer la réponse.
+
+Coût : ces passages allongent le prompt (2 000 à 4 000 tokens), donc le délai avant le premier mot,
+visible dans le monitoring. L'interrupteur « Utiliser la base de connaissances » permet de s'en passer.
+
+### 12.5 Stockage et droits
+
+- Fichiers dans le volume `documents_data` (`DOCUMENTS_DIR`), nommés par leur SHA-256 : un même
+  fichier n'est stocké qu'une fois. Supprimer un document efface le fichier s'il n'est plus utilisé.
+  **À sauvegarder avec la base de données.**
+- Base de connaissances (`scope = library`) : lecture et ajout pour tous ; suppression et réindexation
+  par l'auteur de l'ajout ou un admin ; suppression d'un dossier entier par un admin.
+- Documents synchronisés (`source_id` renseigné) : gérés par leur source, ni supprimables à la
+  main ni concernés par la suppression d'un dossier.
+- Pièces jointes (`scope = conversation`) : visibles uniquement dans leur conversation, supprimées
+  avec elle.
+- Le lien « ouvrir » d'une source passe par l'API (contrôle des droits), jamais par une URL publique.
+- **Changer de modèle d'embeddings** rend les anciens vecteurs incompatibles : la page Base de connaissances
+  propose alors « Réindexer » (les passages restent trouvables par mots-clés en attendant).
+
+### 12.6 Synchronisation des NAS
+
+[services/sync.py](backend/app/services/sync.py), routes dans
+[api/routes/sources.py](backend/app/api/routes/sources.py), interface « Sources synchronisées ».
+
+```
+planificateur (worker, chaque minute) ── source à échéance ? ──► job sync_source (file dédiée)
+                                                                    │
+     connexion SMB (smbclient, NTLM) ◄──────────────────────────────┘
+     inventaire récursif des dossiers choisis : chemin → (taille, date)   ← aucun fichier lu
+     comparaison avec les documents de la source (source_path, source_size, source_mtime)
+        ├─ nouveau ............ téléchargé (même stockage SHA-256 que les envois) → index_document
+        ├─ taille/date changée  téléchargé ; contenu différent (SHA-256) → réindexé, sinon date mise à jour
+        └─ disparu ............ retiré de la base (+ fichier local s'il n'est plus utilisé)
+     bilan (last_stats), état, événement dans le journal du monitoring
+```
+
+- **Lecture seule** : le code n'ouvre les fichiers distants qu'en lecture (`mode="rb"`).
+- **Pas de montage** : `smbclient` parle SMB directement, sans `mount` ni privilèges Docker
+  supplémentaires ; le worker doit seulement joindre le NAS (même réseau ou VPN). Les noms
+  `.local` (mDNS) ne se résolvent pas depuis Docker : utiliser l'adresse IP.
+- Ignorés : fichiers cachés et temporaires (`~$…`), corbeilles et dossiers techniques des NAS
+  (`#recycle`, `@eaDir`, `#snapshot`, `$RECYCLE.BIN`…), formats non lus (comptés à part).
+- **Prudence sur les suppressions** : si l'inventaire a rencontré une erreur (dossier illisible) ou
+  si le partage paraît soudain vide, rien n'est retiré. Un NAS éteint ne vide pas la base.
+- Chemin dans la base : `<nom de la source>/<chemin dans le partage>`. Renommer la source met à jour
+  les chemins et le contexte des passages (recherche plein texte à jour immédiatement).
+- Copies d'un même fichier dans plusieurs dossiers (fréquent sur un NAS) : indexées séparément,
+  mais un passage identique n'est retourné qu'une fois par la recherche.
+- Journal du monitoring : un événement par synchronisation qui change quelque chose, et seulement
+  aux changements d'état pour les erreurs (« Synchronisation impossible » puis « rétablie »).
+- Annulation / arrêt du worker : la tâche est reprise au redémarrage ; un passage interrompu ne
+  laisse que des documents complets (chaque fichier est enregistré dans sa propre transaction).
+
+### 12.7 Évolutions prévues
+
+- **OCR** des documents scannés.
+- **Dossiers réservés** (finances, RH) visibles des seuls admins.
+- Reclassement des passages par un modèle dédié (« reranker ») si la base devient très grande.
 
 ---
 
@@ -721,6 +848,12 @@ Page **Administration › Monitoring**, réservée aux superAdmins (route proté
   internes de Docker.
 - **GPU NVIDIA** (production) : NVML (`nvidia-ml-py`), avec le GPU réservé au worker dans
   `docker-compose.prod.yml`. Sans GPU NVIDIA (Mac), les cartes GPU ne s'affichent pas.
+- **GPU vu par Ollama** (tout GPU, y compris celui d'un Mac) : section « GPU » du tableau de bord,
+  par serveur ayant fait tourner un modèle sur GPU dans les 7 derniers jours :
+  - *Mémoire GPU utilisée* = somme des `size_vram` des modèles chargés (`/api/ps`), à chaque relevé ;
+  - *Activité du GPU* (estimée) = somme des durées de génération d'un intervalle ÷ durée de
+    l'intervalle (plafonnée à 100 %). Au-delà de 70 % en continu, les demandes attendent leur tour.
+    Ce n'est pas le taux matériel (non exposé par Ollama), mais un bon indicateur de saturation.
 - **Sur Mac** (Docker Desktop, choix « 100 % Docker ») : la machine mesurée est la VM Docker
   (`platform.release()` contient `linuxkit`, et l'interface le signale). La RAM et le GPU du Mac ne
   sont pas visibles ; l'adéquation des modèles s'appuie sur Ollama (`size_vram` / `size`).
@@ -738,6 +871,7 @@ trop bas = mauvais, ex. la vitesse) et seuils par défaut *Attention* / *Critiqu
 | Processeur, mémoire, disque | 80 % | 95 % / 90 % / 90 % |
 | Swap | 20 % | 50 % |
 | GPU : utilisation / mémoire / température | 90 % / 85 % / 80 °C | 98 % / 95 % / 88 °C |
+| Activité du GPU (estimée, vue par Ollama) | 70 % | 90 % |
 | Délai avant le 1er mot | 5 s | 15 s |
 | Vitesse de génération (trop bas) | 10 tok/s | 5 tok/s |
 | Taux d'erreur | 5 % | 20 % |
@@ -767,10 +901,16 @@ Un superAdmin règle les seuils dans **Détails** (table `monitoring_thresholds`
   - disque presque plein ;
   - mémoire GPU saturée, GPU chaud ;
   - modèles *Limite* ou *Trop lourd* ;
+  - GPU très sollicité (activité au-dessus du seuil plus de 20 % du temps) ;
+  - réponses lentes à démarrer (avec la part due au chargement du modèle) ;
   - Ollama Docker utilisé sur Mac (sans GPU).
 
   Chaque constat vient avec une recommandation, plus des notes : limite propre au Mac, et moins
   d'une heure de relevés.
+
+Le **bandeau de santé** décrit l'état *actuel* : services, serveur utilisé, valeurs actuelles des
+ressources. Les mesures calculées sur la période (délai, vitesse, erreurs, activité du GPU)
+apparaissent dans ses pastilles, mais ne le font passer au plus qu'en « Attention ».
 
 ### 14.4 Tableau de bord et graphiques
 

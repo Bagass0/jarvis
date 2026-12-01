@@ -13,6 +13,7 @@ modèles de langage (LLM) gratuits et téléchargeables, exécutés sur ta propr
 - [Fonctionnalités](#fonctionnalités)
 - [Démarrage rapide](#démarrage-rapide) · [Mode GPU sur Mac](#sur-mac--le-mode-gpu-fortement-recommandé)
 - [Utiliser Jarvis](#utiliser-jarvis)
+- [Base de connaissances et pièces jointes](#base-de-connaissances-et-pièces-jointes)
 - [Les modèles](#les-modèles)
 - [Rôles et comptes](#rôles-et-comptes)
 - [Déployer en production](#déployer-en-production)
@@ -38,7 +39,9 @@ modèles de langage (LLM) gratuits et téléchargeables, exécutés sur ta propr
 | 🖥️ **Plusieurs serveurs Ollama** (ex. : le Mac + un PC avec une bonne carte graphique) | ✅ |
 | 👥 **Comptes et rôles** (utilisateur, admin, superAdmin) | ✅ |
 | 🌓 Thème clair / sombre, interface responsive (mobile) | ✅ |
-| 📁 **Dossiers et fichiers de contexte** (RAG : Jarvis répond à partir de tes documents) | 🔜 Phase 2 |
+| 📚 **Base de connaissances** (RAG) : glisse tes fichiers et dossiers, Jarvis s'en sert pour répondre et cite ses sources | ✅ |
+| 📎 **Pièces jointes dans le chat** : PDF, Word, PowerPoint, Excel, CSV | ✅ |
+| 🔄 **Synchronisation d'un NAS** (partage réseau SMB) : nouveaux fichiers et modifications indexés automatiquement, en lecture seule | ✅ |
 
 ---
 
@@ -64,8 +67,8 @@ docker compose up -d          # ou : make dev
      fois). Le téléchargement se fait en arrière-plan : tu peux fermer la page.
 3. Le chat est prêt dès que les modèles sont téléchargés.
 
-Pour arrêter : `docker compose down` (ou `make down`). Les conversations et les modèles sont
-conservés.
+Pour arrêter : `docker compose down` (ou `make down`). Les conversations, les documents et les
+modèles sont conservés.
 
 Aucun fichier de configuration n'est nécessaire. Pour changer un port ou un mot de passe :
 `cp .env.example .env`, puis décommente les lignes voulues.
@@ -124,6 +127,81 @@ sur un serveur y restent.
 > 💡 Le premier message après un changement de modèle prend quelques secondes : Ollama charge le
 > modèle en mémoire. Il y reste ensuite le temps défini par « Garder en mémoire » (10 min par
 > défaut).
+
+---
+
+## Base de connaissances et pièces jointes
+
+Jarvis peut répondre **à partir de vos documents** : devis, listes de fournisseurs, hôtels, bilans
+d'événements, propositions… Exemple : *« On cherche un traiteur à Lyon pour 200 personnes, on a
+déjà travaillé avec qui ? »* → Jarvis retrouve les traiteurs dans vos fichiers, donne les prix et
+**cite ses sources** ([1], [2]…), cliquables pour ouvrir le document.
+
+### Alimenter la base (page « Base de connaissances »)
+
+1. **Glisse des dossiers entiers** (ou des fichiers) sur la page **Base de connaissances**, ou utilise « Ajouter
+   un dossier ». Pour un NAS, préfère la [synchronisation](#synchroniser-un-nas) : elle suit les
+   nouveaux fichiers toute seule.
+2. L'**arborescence est conservée** et sert à la recherche : un fichier rangé dans
+   `2025 / Salon X / Devis / traiteur.pdf` est associé à l'année, à l'événement et à la catégorie.
+3. L'**indexation se fait en arrière-plan** : la progression s'affiche, tu peux fermer la page.
+4. **Teste la qualité** avec « Tester une recherche » : pose une vraie question et vois les passages
+   que Jarvis retrouverait.
+
+- Formats lus : **PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), CSV, texte**. Dans un
+  tableur, chaque ligne est lue avec ses en-têtes (« Fournisseur : X · Ville : Lyon · Prix : 48 »).
+- Non lus : anciens formats (.doc, .xls, .ppt → à réenregistrer), **documents scannés** (pas encore
+  d'OCR : ils apparaissent dans « À vérifier »), images.
+- Les **doublons** (même contenu) sont ignorés automatiquement. Taille maximale : 100 Mo par fichier.
+- Tous les utilisateurs voient la même base. Chacun peut ajouter des documents ; un document se
+  supprime par la personne qui l'a ajouté ou par un admin. **Supprimer dans Jarvis ne touche jamais
+  les fichiers d'origine** (NAS, Mac).
+
+### Synchroniser un NAS
+
+Sur la page **Base de connaissances**, bloc **Sources synchronisées** › **Ajouter un NAS** (admin) :
+
+1. **Nom dans la base** (ex. : « NAS Agence ») : le dossier sous lequel ses fichiers apparaîtront.
+2. **Connexion** : **adresse IP** du NAS (ex. `192.168.1.20`, plutôt que `nas.local` que Docker ne
+   résout pas), **nom du partage** (le dossier partagé visible dans le Finder via `smb://adresse`),
+   identifiant et mot de passe. **Tester la connexion** vérifie tout et ouvre l'arborescence.
+3. **Que synchroniser** : coche les dossiers utiles (recommandé) ou tout le partage.
+4. **Fréquence** : de 15 minutes à une fois par jour. La première synchronisation part tout de suite.
+
+Ensuite, à chaque passage : les **nouveaux fichiers** sont ajoutés, les **fichiers modifiés** sont
+réindexés, les **fichiers supprimés du NAS** sont retirés de la base. Seuls les fichiers nouveaux ou
+modifiés sont lus : un passage sans changement prend quelques secondes.
+
+- **Lecture seule** : Jarvis ne modifie ni ne supprime jamais rien sur le NAS. Crée-lui de préférence
+  un **compte dédié en lecture seule** sur le NAS (toutes les marques parlent SMB : Synology, QNAP,
+  Asustor, Windows…).
+- La machine de Jarvis doit être **sur le même réseau** que le NAS (ou sur le VPN de l'agence).
+- Le mot de passe est **chiffré** en base (clé dérivée de `JWT_SECRET` : si tu changes ce secret,
+  ressaisis le mot de passe du NAS).
+- Les documents synchronisés portent l'icône 🔄 et ne se suppriment pas à la main : retire leur
+  dossier de la synchronisation (ou supprime le fichier sur le NAS). Retirer la source retire tous
+  ses documents de la base.
+- Prudence : si le NAS est momentanément injoignable ou un dossier illisible, **rien n'est retiré**
+  de la base ; l'erreur s'affiche sur la source et dans le journal du monitoring.
+
+**Conseils** : commence par un petit lot (une année, un type d'événement) pour vérifier les réponses ;
+évite les anciennes versions de devis (« V1 », « V2 ») qui pourraient faire citer un ancien prix ;
+n'importe pas les documents sensibles (RH, salaires) puisque toute l'agence y a accès.
+
+### Dans le chat
+
+- **« Utiliser la base de connaissances »** (sous la zone de saisie, activé par défaut) : Jarvis cherche
+  dans la base avant de répondre. Désactive-le pour une question qui n'a pas besoin de tes documents
+  (plus rapide).
+- **📎 Pièces jointes** (bouton ou glisser-déposer sur la conversation) : un document court est lu
+  **en entier** ; un document long est interrogé par passages, comme la base. Les pièces jointes ne
+  sont visibles que dans leur conversation.
+- Sous chaque réponse : les **sources citées**, et les autres passages consultés (repliés).
+
+> Comment ça marche : chaque document est découpé en passages, transformés en vecteurs par le
+> modèle d'**embeddings** (`qwen3-embedding`). À chaque question, Jarvis combine une recherche
+> **par le sens** et une recherche **par mots-clés** (noms, villes, prix, accents ignorés), puis
+> donne les meilleurs passages au modèle de chat. Détails : [tech.md](tech.md#12-base-de-connaissances-rag).
 
 ---
 
@@ -242,6 +320,10 @@ exposé** : Ollama, l'API et la base de données restent sur le réseau Docker i
 | Mac qui rame en mode GPU | Le modèle prend trop de RAM : utilise **Rapide**, ferme les applis lourdes, et baisse la mémoire de Docker Desktop à **4 Go** (les modèles tournent alors hors de Docker). |
 | « port is already allocated » | Un port est déjà pris par une autre application : choisis-en un autre dans `.env` (`FRONTEND_PORT=5175`, `BACKEND_PORT`, `DB_PORT`). |
 | Une modification du code n'apparaît pas dans le navigateur | Recharger la page. Dans Docker, Vite scrute les fichiers (`VITE_USE_POLLING`) car les volumes sur Mac ne signalent pas toujours les modifications. |
+| Un document est « À vérifier » dans la base de connaissances | « Sans texte » : document scanné (pas encore d'OCR). « Erreur » : fichier corrompu ou protégé ; le survol affiche la raison. |
+| Source NAS « NAS injoignable » | Vérifier l'adresse **IP** (pas `.local`), que le NAS est allumé et que la machine de Jarvis est sur son réseau (ou le VPN). Le message exact s'affiche sur la source ; **Tester la connexion** dans « Modifier » aide à trouver le réglage fautif. |
+| Source NAS « Identifiant ou mot de passe refusé » / « Partage introuvable » | Ressaisir le mot de passe dans « Modifier » ; le nom du partage est celui visible dans le Finder (`smb://adresse`), sans chemin. |
+| Jarvis ne trouve pas une info pourtant présente | « Tester une recherche » sur la page Base de connaissances pour voir les passages trouvés ; reformuler avec les mots du document (nom, ville). |
 | Repartir de zéro | `docker compose down -v` puis `make dev`. ⚠️ Efface toutes les données de dev **et les modèles téléchargés** dans Docker. |
 
 ---
@@ -256,6 +338,7 @@ bien ?*, *la machine suffit-elle ?*, *chaque modèle est-il adapté à la machin
 | **Santé** | bandeau « Tout fonctionne normalement / Attention / Problème », nombre de mesures au vert, disponibilité, incidents, temps de réponse depuis ton appareil |
 | **Faut-il faire évoluer la machine ?** | verdict et recommandations (mémoire saturée, swap, processeur, disque, GPU, modèles trop lourds…) |
 | **Machine** | processeur, mémoire, swap, disque, réseau, et en production GPU NVIDIA (utilisation, mémoire, température) |
+| **GPU** | pour chaque serveur Ollama qui utilise un GPU (dont celui du Mac) : **mémoire GPU occupée par les modèles** et **activité du GPU** (part du temps passée à générer des réponses, estimée), avec seuils |
 | **Modèles** | pour chaque modèle : mémoire occupée, **part sur le GPU** (le reste déborde sur le processeur), vitesse, délai avant le 1er mot, verdict *Adapté / Limite / Trop lourd / Trop lent* |
 | **IA** | délai avant le 1er mot, vitesse de génération, taux d'erreur, requêtes, base de données |
 | **Serveurs Ollama** | temps de réponse, disponibilité, modèles en mémoire |
@@ -271,7 +354,8 @@ seuils. **Détails** ouvre la grande courbe, sa vue en tableau, et permet de **r
 - Une alerte n'est levée qu'après **30 s de dépassement continu** : un pic isolé ne déclenche rien.
 
 > Sur Mac, les chiffres « Machine » sont ceux de la machine virtuelle de Docker, pas du Mac entier
-> (choix « 100 % Docker »). Les verdicts par modèle restent fiables : ils s'appuient sur ce
+> (choix « 100 % Docker »). Le GPU du Mac est suivi via Ollama (section GPU) : mémoire occupée et
+> activité estimée ; son taux d'utilisation exact et sa mémoire totale ne sont pas visibles depuis Docker. Les verdicts par modèle restent fiables : ils s'appuient sur ce
 > qu'Ollama rapporte (mémoire, part sur le GPU, vitesse). En production sur Linux, tous les chiffres
 > sont ceux du serveur.
 
@@ -281,9 +365,10 @@ seuils. **Détails** ouvre la grande courbe, sa vue en tableau, et permet de **r
 
 - **Phase 1 — Socle** ✅ : chat streaming, Fort / Rapide, gestion des modèles et serveurs, comptes
   et rôles, Docker dev / prod.
-- **Phase 2 — Contexte (RAG)** : dossiers et fichiers de contexte (PDF, Word, Markdown, code),
-  indexation avec pgvector, réponses avec citation des sources, réindexation automatique d'un
-  dossier surveillé.
+- **Phase 2 — Contexte (RAG)** ✅ : base de connaissances (envoi de fichiers et de dossiers),
+  pièces jointes, recherche hybride, sources citées, monitoring et téléchargements en arrière-plan.
+- **Phase 2 bis** : synchronisation d'un NAS ✅ ; à venir : lecture des documents scannés (OCR),
+  dossiers réservés aux admins.
 - **Phase 3 — Confort** : renommer / rechercher des conversations, envoi d'images aux modèles
   vision, prompts système personnalisés, export des conversations.
 - **Phase 4 — Agents** : outils (recherche web locale, exécution de code, calendrier…) via les

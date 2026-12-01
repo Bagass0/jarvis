@@ -91,23 +91,27 @@ function MetricCards({
   timestamps,
   dimmed,
   onDetails,
+  hintPrefix,
 }: {
   metrics: Metric[];
   data: Dashboard;
   timestamps: Date[];
   dimmed: boolean;
   onDetails: (d: MetricDetails) => void;
+  hintPrefix?: string; // ex : nom du serveur pour les cartes GPU
 }) {
   return (
-    <Box sx={cardGrid}>
+    <>
       {metrics.map((m) => (
         <MetricCard
-          key={m.key}
+          key={`${hintPrefix ?? ''}${m.key}`}
           icon={m.key}
           title={m.label}
           status={m.status}
           value={m.value}
-          valueHint={VALUE_HINT[m.value_kind]}
+          valueHint={[hintPrefix, VALUE_HINT[m.value_kind] ?? (m.unit === 'bytes' ? 'maintenant' : undefined)]
+            .filter(Boolean)
+            .join(' · ') || undefined}
           unit={m.unit}
           average={m.value_kind === 'average' ? null : m.average}
           extreme={m.extreme}
@@ -124,7 +128,7 @@ function MetricCards({
           onDetails={() => onDetails(metricDetails(m))}
         />
       ))}
-    </Box>
+    </>
   );
 }
 
@@ -277,18 +281,45 @@ export default function AdminMonitoringPage() {
                     et le GPU qu'utilisent tes modèles sont dans « Modèles » et « Serveurs Ollama ».
                   </Typography>
                 )}
-                <MetricCards
-                  metrics={bySection('machine')}
-                  data={data}
-                  timestamps={timestamps}
-                  dimmed={dimmed}
-                  onDetails={setDetails}
-                />
-                {gpuMissing && (
-                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-                    GPU : aucun GPU NVIDIA détecté sur cette machine. Les cartes GPU apparaissent automatiquement en
-                    production (serveur Linux avec GPU NVIDIA).
+                <Box sx={cardGrid}>
+                  <MetricCards
+                    metrics={bySection('machine')}
+                    data={data}
+                    timestamps={timestamps}
+                    dimmed={dimmed}
+                    onDetails={setDetails}
+                  />
+                </Box>
+              </Section>
+
+              <Section title="GPU" subtitle="Ce que l'IA demande au GPU, mesuré par Ollama">
+                {data.gpu_servers.length === 0 ? (
+                  <Typography variant="body2" color="text.secondary">
+                    Aucun serveur Ollama n'a encore fait tourner de modèle sur un GPU. Sur Mac, bascule sur « Ollama
+                    Mac (GPU) » dans Administration › Serveurs.
                   </Typography>
+                ) : (
+                  <>
+                    <Typography variant="body2" color="text.secondary" sx={{ mt: -0.5, mb: 1.5 }}>
+                      Mémoire GPU occupée par les modèles (rapportée par Ollama) et activité estimée à partir de la
+                      durée des réponses.
+                      {gpuMissing &&
+                        " Le taux d'utilisation exact et la mémoire totale du GPU ne sont pas visibles depuis Docker sur Mac ; en production (GPU NVIDIA), ils s'affichent dans « Machine »."}
+                    </Typography>
+                    <Box sx={cardGrid}>
+                      {data.gpu_servers.map((server) => (
+                        <MetricCards
+                          key={server.provider_id}
+                          metrics={server.metrics}
+                          data={data}
+                          timestamps={timestamps}
+                          dimmed={dimmed}
+                          onDetails={setDetails}
+                          hintPrefix={server.provider_name}
+                        />
+                      ))}
+                    </Box>
+                  </>
                 )}
               </Section>
 
@@ -297,13 +328,15 @@ export default function AdminMonitoringPage() {
               </Section>
 
               <Section title="IA" subtitle="Ce que vivent les utilisateurs">
-                <MetricCards
-                  metrics={bySection('ia')}
-                  data={data}
-                  timestamps={timestamps}
-                  dimmed={dimmed}
-                  onDetails={setDetails}
-                />
+                <Box sx={cardGrid}>
+                  <MetricCards
+                    metrics={bySection('ia')}
+                    data={data}
+                    timestamps={timestamps}
+                    dimmed={dimmed}
+                    onDetails={setDetails}
+                  />
+                </Box>
               </Section>
 
               <Section title="Serveurs Ollama" subtitle="Disponibilité et temps de réponse">
