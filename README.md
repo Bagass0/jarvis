@@ -33,6 +33,7 @@ modèles de langage (LLM) gratuits et téléchargeables, exécutés sur ta propr
 | 🗂️ **Historique des conversations** par utilisateur | ✅ |
 | 🛠️ **Interface superAdmin** : ajouter, télécharger, régler et activer des modèles sans toucher au code | ✅ |
 | 🔀 **Bascule de serveur en un clic** : Ollama dans Docker ou Ollama du Mac (GPU) | ✅ |
+| 📈 **Monitoring** (superAdmin) : santé en temps réel, ressources de la machine avec seuils réglables, adéquation de chaque modèle, verdict « faut-il faire évoluer la machine ? », historique 90 jours | ✅ |
 | ⬇️ **Téléchargement des modèles en arrière-plan**, qui continue même si la page est fermée | ✅ |
 | 🖥️ **Plusieurs serveurs Ollama** (ex. : le Mac + un PC avec une bonne carte graphique) | ✅ |
 | 👥 **Comptes et rôles** (utilisateur, admin, superAdmin) | ✅ |
@@ -179,7 +180,7 @@ plus la mémoire du contexte.
 |---|---|
 | **Utilisateur** | discuter avec les modèles activés, gérer ses conversations |
 | **Admin** | + créer et désactiver des comptes utilisateurs |
-| **SuperAdmin** | + gérer les modèles, les serveurs Ollama, les admins |
+| **SuperAdmin** | + gérer les modèles, les serveurs Ollama, les admins, consulter le monitoring |
 
 ---
 
@@ -240,7 +241,39 @@ exposé** : Ollama, l'API et la base de données restent sur le réseau Docker i
 | Conteneur `ollama` qui redémarre ou s'arrête pendant une réponse | Mémoire insuffisante pour le modèle (mode Docker). Augmente la mémoire de Docker Desktop (Settings › Resources › Memory : 12 Go pour le modèle « Fort »), ou utilise le mode GPU. |
 | Mac qui rame en mode GPU | Le modèle prend trop de RAM : utilise **Rapide**, ferme les applis lourdes, et baisse la mémoire de Docker Desktop à **4 Go** (les modèles tournent alors hors de Docker). |
 | « port is already allocated » | Un port est déjà pris par une autre application : choisis-en un autre dans `.env` (`FRONTEND_PORT=5175`, `BACKEND_PORT`, `DB_PORT`). |
+| Une modification du code n'apparaît pas dans le navigateur | Recharger la page. Dans Docker, Vite scrute les fichiers (`VITE_USE_POLLING`) car les volumes sur Mac ne signalent pas toujours les modifications. |
 | Repartir de zéro | `docker compose down -v` puis `make dev`. ⚠️ Efface toutes les données de dev **et les modèles téléchargés** dans Docker. |
+
+---
+
+## Monitoring
+
+**Administration › Monitoring** (superAdmin uniquement) répond à trois questions : *tout va-t-il
+bien ?*, *la machine suffit-elle ?*, *chaque modèle est-il adapté à la machine ?*
+
+| Bloc | Contenu |
+|---|---|
+| **Santé** | bandeau « Tout fonctionne normalement / Attention / Problème », nombre de mesures au vert, disponibilité, incidents, temps de réponse depuis ton appareil |
+| **Faut-il faire évoluer la machine ?** | verdict et recommandations (mémoire saturée, swap, processeur, disque, GPU, modèles trop lourds…) |
+| **Machine** | processeur, mémoire, swap, disque, réseau, et en production GPU NVIDIA (utilisation, mémoire, température) |
+| **Modèles** | pour chaque modèle : mémoire occupée, **part sur le GPU** (le reste déborde sur le processeur), vitesse, délai avant le 1er mot, verdict *Adapté / Limite / Trop lourd / Trop lent* |
+| **IA** | délai avant le 1er mot, vitesse de génération, taux d'erreur, requêtes, base de données |
+| **Serveurs Ollama** | temps de réponse, disponibilité, modèles en mémoire |
+| **Journal** (onglet) | événements (seuils franchis, serveur injoignable puis revenu, démarrages, téléchargements) et dernières requêtes |
+
+Chaque carte affiche la valeur actuelle, la moyenne et le maximum, une courbe avec les **points de
+surveillance** (seuils *Attention* et *Critique* en pointillés), et la part du temps passé dans les
+seuils. **Détails** ouvre la grande courbe, sa vue en tableau, et permet de **régler les seuils**.
+
+- Périodes : **Temps réel** (15 min, rafraîchi toutes les 10 s), 24 h, 7 jours, 30 jours, 90 jours.
+- Un relevé toutes les **10 s**, conservé **90 jours**. Journal et requêtes : 180 jours. Réglages :
+  `MONITORING_INTERVAL_SECONDS` et `MONITORING_RETENTION_DAYS`.
+- Une alerte n'est levée qu'après **30 s de dépassement continu** : un pic isolé ne déclenche rien.
+
+> Sur Mac, les chiffres « Machine » sont ceux de la machine virtuelle de Docker, pas du Mac entier
+> (choix « 100 % Docker »). Les verdicts par modèle restent fiables : ils s'appuient sur ce
+> qu'Ollama rapporte (mémoire, part sur le GPU, vitesse). En production sur Linux, tous les chiffres
+> sont ceux du serveur.
 
 ---
 

@@ -14,7 +14,7 @@ import { StatusBadge } from './StatusBadge';
 
 const STATUS = {
   ok: { tone: 'ok', label: 'Réussie' },
-  error: { tone: 'down', label: 'Erreur' },
+  error: { tone: 'critical', label: 'Erreur' },
   cancelled: { tone: 'info', label: 'Arrêtée' },
 } as const;
 

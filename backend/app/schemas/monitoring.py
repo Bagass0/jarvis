@@ -4,9 +4,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from app.models.monitoring import EventLevel, RequestStatus
+from app.services.metrics_catalog import Direction, Section, Status, Unit
 
-RangeKey = Literal["1h", "24h", "7d", "30d"]
-ServiceStatus = Literal["ok", "warning", "down"]
+RangeKey = Literal["15m", "24h", "7d", "30d", "90d"]
 
 
 class EventOut(BaseModel):
@@ -19,13 +19,27 @@ class EventOut(BaseModel):
     message: str
 
 
-class ServiceOut(BaseModel):
+class MetricOut(BaseModel):
+    """Une carte du tableau de bord : valeur, seuils, résumé et courbe sur la période."""
+
     key: str
-    name: str
-    status: ServiceStatus
-    detail: str
-    since: datetime | None = None  # démarré le / dernier signe de vie
-    latency_ms: float | None = None
+    section: Section
+    label: str
+    unit: Unit
+    description: str
+    direction: Direction | None
+    warning: float | None
+    critical: float | None
+    default_warning: float | None
+    default_critical: float | None
+    available: bool  # des relevés existent pour cette mesure
+    value: float | None  # valeur mise en avant
+    value_kind: Literal["current", "average", "total"]
+    average: float | None
+    extreme: float | None  # max (ou min si « trop bas = mauvais ») sur la période
+    status: Status
+    within_pct: float | None  # part du temps (ou des requêtes) dans les seuils
+    series: list[float | None]
 
 
 class LoadedModelOut(BaseModel):
@@ -34,7 +48,7 @@ class LoadedModelOut(BaseModel):
     vram_bytes: int
 
 
-class ProviderLiveOut(BaseModel):
+class ProviderCardOut(BaseModel):
     id: int
     name: str
     is_primary: bool
@@ -42,72 +56,97 @@ class ProviderLiveOut(BaseModel):
     version: str | None
     error: str | None
     latency_ms: float | None
+    status: Status
+    availability_pct: float | None
+    average_latency_ms: float | None
+    max_latency_ms: float | None
+    within_pct: float | None
+    has_gpu: bool | None  # None = aucun modèle chargé sur la période, on ne sait pas
     loaded_models: list[LoadedModelOut]
-    availability_pct: float | None  # sur la période choisie (None = aucun relevé)
+    latency_series: list[float | None]
+    memory_series: list[float | None]  # mémoire occupée par les modèles chargés (octets)
 
 
-class MachineOut(BaseModel):
-    label: str
-    is_docker_desktop: bool  # Mac/Windows : chiffres de la machine virtuelle de Docker
-    cpu_count: int
-    cpu_percent: float
-    mem_used_bytes: int
-    mem_total_bytes: int
-    disk_used_bytes: int
-    disk_total_bytes: int
-    sampled_at: datetime
+class ModelFitOut(BaseModel):
+    """« Ce modèle est-il adapté à la machine ? »"""
 
-
-class ModelUsageOut(BaseModel):
-    model_tag: str
+    provider_id: int
     provider_name: str
+    tag: str
+    display_name: str | None
+    size_bytes: int | None  # mémoire occupée une fois chargé
+    gpu_share: float | None  # part du modèle en mémoire GPU (0 à 1)
     requests: int
     errors: int
     avg_tokens_per_second: float | None
     avg_ttft_ms: float | None
+    avg_load_ms: float | None
+    status: Status
+    verdict: str
+    reasons: list[str]
 
 
-class UsageSummaryOut(BaseModel):
-    requests: int
-    errors: int
-    cancelled: int
-    avg_tokens_per_second: float | None
-    avg_ttft_ms: float | None
-    avg_duration_ms: float | None
-    by_model: list[ModelUsageOut]
+class FindingOut(BaseModel):
+    level: Status
+    title: str
+    detail: str
+    advice: str
 
 
-class OverviewOut(BaseModel):
+class VerdictOut(BaseModel):
+    """« Faut-il faire évoluer la machine ? »"""
+
+    status: Status
+    headline: str
+    findings: list[FindingOut]
+    notes: list[str]
+
+
+class CheckOut(BaseModel):
+    key: str
+    label: str
+    status: Status
+    detail: str
+
+
+class HealthOut(BaseModel):
+    status: Status
+    headline: str
+    checks_ok: int
+    checks_total: int
+    availability_pct: float | None  # du serveur utilisé par Jarvis, sur la période
+    incidents: int  # événements « attention » ou « erreur » sur la période
+    checks: list[CheckOut]
+
+
+class ThresholdOut(BaseModel):
+    key: str
+    warning: float | None
+    critical: float | None
+    default_warning: float | None
+    default_critical: float | None
+
+
+class DashboardOut(BaseModel):
     generated_at: datetime
     range: RangeKey
-    services: list[ServiceOut]
-    providers: list[ProviderLiveOut]
-    machine: MachineOut | None
-    database_size_bytes: int | None
-    usage: UsageSummaryOut
-    recent_events: list[EventOut]
-
-
-class ProviderSeriesOut(BaseModel):
-    id: int
-    name: str
-    latency_ms: list[float | None]
-    availability_pct: list[float | None]
-
-
-class HistoryOut(BaseModel):
-    range: RangeKey
+    interval_seconds: int
     bucket_seconds: int
-    timestamps: list[datetime]  # début de chaque intervalle
-    cpu_percent: list[float | None]
-    mem_percent: list[float | None]
-    disk_percent: list[float | None]
-    db_latency_ms: list[float | None]
-    providers: list[ProviderSeriesOut]
-    requests: list[int]
-    errors: list[int]
-    tokens_per_second: list[float | None]
-    ttft_ms: list[float | None]
+    timestamps: list[datetime]
+    machine_label: str
+    is_docker_desktop: bool
+    cpu_count: int
+    health: HealthOut
+    metrics: list[MetricOut]
+    providers: list[ProviderCardOut]
+    provider_latency: ThresholdOut  # seuils du temps de réponse des serveurs Ollama
+    models: list[ModelFitOut]
+    verdict: VerdictOut
+
+
+class ThresholdIn(BaseModel):
+    warning: float | None
+    critical: float | None
 
 
 class RequestOut(BaseModel):

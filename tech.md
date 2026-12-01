@@ -19,6 +19,7 @@ données et les choix techniques. Pour installer et utiliser l'application, voir
 11. [Sécurité](#11-sécurité)
 12. [Phase 2 : contexte et RAG (conception)](#12-phase-2--contexte-et-rag-conception)
 13. [Recettes de développement](#13-recettes-de-développement)
+14. [Monitoring](#14-monitoring)
 
 ---
 
@@ -108,11 +109,11 @@ jarvis/
 │   └── app/
 │       ├── main.py            # création de l'app FastAPI
 │       ├── seed.py            # superAdmin, serveurs Ollama de la config, catalogue
-│       ├── worker.py          # exécute les tâches de fond (téléchargements de modèles)
+│       ├── worker.py          # tâches de fond (téléchargements) + relevés de monitoring
 │       ├── catalog.yaml       # modèles proposés au 1er démarrage (profils dev / prod)
 │       ├── core/              # config (.env), sécurité (JWT, mots de passe)
 │       ├── db/                # moteur SQLAlchemy, base déclarative
-│       ├── models/            # tables : users, llm_providers, llm_models, conversations, messages, jobs
+│       ├── models/            # tables : users, llm_*, conversations, messages, jobs, monitoring_*
 │       ├── schemas/           # schémas Pydantic (entrées / sorties de l'API)
 │       ├── services/          # logique métier (choix du modèle, bascule de serveur, file de tâches…)
 │       ├── llm/               # interface LLMProvider + implémentation Ollama
@@ -183,6 +184,10 @@ sur `/api/docs`.
 | GET | `/admin/providers/{id}/installed` | superAdmin | Modèles présents sur le serveur |
 | GET | `/admin/downloads` | superAdmin | Téléchargements en cours / récents, avec progression |
 | POST | `/admin/downloads/{id}/cancel` | superAdmin | Annule un téléchargement |
+| GET | `/admin/monitoring/dashboard?range=` | superAdmin | Tableau de bord complet : santé, mesures et courbes, serveurs, modèles, verdict (`15m`, `24h`, `7d`, `30d`, `90d`) |
+| PUT / DELETE | `/admin/monitoring/thresholds/{clé}` | superAdmin | Régler / rétablir les seuils d'une mesure |
+| GET | `/admin/monitoring/events` | superAdmin | Journal d'événements (`level`, `limit`, `before_id`) |
+| GET | `/admin/monitoring/requests` | superAdmin | Dernières requêtes au LLM et leurs mesures |
 | GET / POST | `/admin/users` | admin | Lister / créer des comptes |
 | PATCH | `/admin/users/{id}` | admin | Rôle, activation, mot de passe |
 
@@ -387,6 +392,18 @@ jobs                    ← file des tâches de fond (worker)
 ├─ id, kind ("pull_model"), payload (jsonb : provider_id, tag, model_id)
 ├─ status (queued|running|done|error|cancelled), progress (jsonb), error
 └─ created_at, started_at, finished_at
+
+monitoring_system_samples    ← relevé machine + base toutes les 10 s
+├─ cpu_percent, mem_*, swap_*, disk_*, net_rx/tx_bytes_per_s, gpu_* (NVIDIA), db_latency_ms
+└─ jobs_queued, jobs_running, created_at
+monitoring_provider_samples  ← relevé de chaque serveur Ollama actif (provider_id, cascade)
+└─ online, latency_ms, loaded_models (jsonb), ram_bytes, vram_bytes, created_at
+monitoring_llm_requests      ← une ligne par réponse générée
+├─ user_id, model_id, provider_id (SET NULL) + model_tag, provider_name (conservés)
+└─ status (ok|error|cancelled), prompt/completion_tokens, ttft_ms, duration_ms,
+   tokens_per_second, load_ms, error, created_at
+monitoring_events            ← journal (level info|warning|error, source, message)
+monitoring_thresholds        ← seuils réglés par un superAdmin (key, warning, critical)
 ```
 
 - Supprimer un utilisateur supprime ses conversations (`CASCADE`). Supprimer une conversation
@@ -553,6 +570,10 @@ Toutes les variables sont lues par [core/config.py](backend/app/core/config.py).
 | `HTTP_PORT` | `80` | Prod : port publié par nginx |
 | `FRONTEND_PORT` / `BACKEND_PORT` / `DB_PORT` | `5173` / `8000` / `5432` | Dev : ports exposés sur la machine |
 | `API_PROXY_TARGET` | `http://localhost:8000` | Dev : cible du proxy `/api` de Vite (`http://backend:8000` dans Docker) |
+| `MONITORING_INTERVAL_SECONDS` | `10` | Fréquence des relevés de monitoring |
+| `MONITORING_RETENTION_DAYS` | `90` | Conservation des relevés (le journal et les requêtes : 180 jours) |
+| `HOST_PROC_PATH` | `/host/proc` (worker) | `/proc` de la machine monté en lecture seule : débit réseau de la machine |
+| `VITE_USE_POLLING` | `true` (Docker) | Vite scrute les fichiers : rechargement fiable du code dans Docker sur Mac |
 
 > Le superAdmin n'est créé qu'**une fois** : ensuite, il se gère depuis l'interface. Les adresses
 > des serveurs « Ollama Docker » et « Ollama Mac (GPU) » suivent toujours la configuration. Le
@@ -674,3 +695,103 @@ document_chunks (pgvector)  ───────────────►  pr
 make test                             # tests backend
 cd frontend && npm run build          # types TypeScript + build de production
 ```
+
+---
+
+## 14. Monitoring
+
+Page **Administration › Monitoring**, réservée aux superAdmins (route protégée côté interface
+**et** côté API). Elle répond à trois questions : *tout va-t-il bien ?*, *la machine suffit-elle ?*,
+*chaque modèle est-il adapté à sa machine ?*
+
+### 14.1 Collecte
+
+| Donnée | Collectée par | Quand | Table |
+|---|---|---|---|
+| Processeur, mémoire, swap, disque, réseau, GPU NVIDIA, temps de réponse de la base, file de tâches | worker (`Monitor`) | toutes les 10 s | `monitoring_system_samples` |
+| Chaque serveur Ollama actif : joignable, temps de réponse, modèles chargés (taille, part en VRAM via `/api/ps`) | worker | toutes les 10 s | `monitoring_provider_samples` |
+| Chaque réponse générée : statut, tokens, délai avant le 1er mot, durée, vitesse, chargement | API (route du chat) | fin de génération | `monitoring_llm_requests` |
+| Événements | worker, API, seed | au fil de l'eau | `monitoring_events` |
+
+- **Processeur, mémoire, swap, disque** : `psutil` dans le worker. Sous Linux, `/proc/stat` et
+  `/proc/meminfo` ne sont pas isolés par conteneur : ce sont les chiffres de la machine. Le disque
+  mesuré est celui des données Docker (modèles, base).
+- **Réseau** : le réseau d'un conteneur est isolé. Le worker lit donc `/proc/1/net/dev` de la
+  machine, via son `/proc` monté en lecture seule (`HOST_PROC_PATH`), en ignorant les interfaces
+  internes de Docker.
+- **GPU NVIDIA** (production) : NVML (`nvidia-ml-py`), avec le GPU réservé au worker dans
+  `docker-compose.prod.yml`. Sans GPU NVIDIA (Mac), les cartes GPU ne s'affichent pas.
+- **Sur Mac** (Docker Desktop, choix « 100 % Docker ») : la machine mesurée est la VM Docker
+  (`platform.release()` contient `linuxkit`, et l'interface le signale). La RAM et le GPU du Mac ne
+  sont pas visibles ; l'adéquation des modèles s'appuie sur Ollama (`size_vram` / `size`).
+- La boucle tourne dans le worker, **en parallèle** des téléchargements (`asyncio.gather`), à
+  rythme constant (la durée du relevé est déduite de l'attente).
+
+### 14.2 Catalogue des mesures et points de surveillance
+
+[services/metrics_catalog.py](backend/app/services/metrics_catalog.py) décrit chaque mesure :
+section, libellé, unité, description, **sens du danger** (`above` : trop haut = mauvais ; `below` :
+trop bas = mauvais, ex. la vitesse) et seuils par défaut *Attention* / *Critique*.
+
+| Mesure | Attention | Critique |
+|---|---|---|
+| Processeur, mémoire, disque | 80 % | 95 % / 90 % / 90 % |
+| Swap | 20 % | 50 % |
+| GPU : utilisation / mémoire / température | 90 % / 85 % / 80 °C | 98 % / 95 % / 88 °C |
+| Délai avant le 1er mot | 5 s | 15 s |
+| Vitesse de génération (trop bas) | 10 tok/s | 5 tok/s |
+| Taux d'erreur | 5 % | 20 % |
+| Base de données / Ollama | 100 ms / 200 ms | 500 ms / 1 s |
+
+Un superAdmin règle les seuils dans **Détails** (table `monitoring_thresholds`). Ils servent :
+
+- au **statut** de chaque carte (Opérationnel / Attention / Critique) ;
+- à la **part du temps dans les seuils**, calculée sur les relevés bruts (ou sur les requêtes pour
+  les mesures d'IA) ;
+- aux **alertes du journal** pour les ressources de la machine, avec confirmation : il faut 3
+  relevés de suite au même niveau (30 s) pour déclencher ou lever une alerte (`AlertTracker`).
+
+### 14.3 Adéquation des modèles et verdict
+
+[services/capacity.py](backend/app/services/capacity.py) contient des fonctions pures, testées :
+
+- **`model_fit`**, pour chaque modèle × serveur utilisé sur la période :
+  - part du modèle en mémoire GPU (moyenne de `vram/size` sur les relevés où il est chargé) :
+    < 95 % = *Limite* (une partie déborde sur le processeur), < 50 % = *Trop lourd* ;
+  - vitesse moyenne comparée aux seuils de « Vitesse de génération » ;
+  - serveur sans GPU (aucune VRAM utilisée) : information, jugée sur la vitesse seule.
+- **`compute_verdict`** : « Faut-il faire évoluer la machine ? ». Il synthétise :
+  - mémoire au-dessus du seuil plus de 10 % du temps ;
+  - swap utilisé ;
+  - processeur saturé plus de 20 % du temps ;
+  - disque presque plein ;
+  - mémoire GPU saturée, GPU chaud ;
+  - modèles *Limite* ou *Trop lourd* ;
+  - Ollama Docker utilisé sur Mac (sans GPU).
+
+  Chaque constat vient avec une recommandation, plus des notes : limite propre au Mac, et moins
+  d'une heure de relevés.
+
+### 14.4 Tableau de bord et graphiques
+
+- `GET /admin/monitoring/dashboard?range=` calcule tout en quelques requêtes : **une** pour toutes
+  les courbes « machine », **une** pour tous leurs résumés (moyenne, min, max, part dans les
+  seuils), et de même pour l'IA et les serveurs. Les intervalles viennent de `date_bin()` :
+  10 s (temps réel, 15 min), 10 min (24 h), 1 h (7 j), 4 h (30 j), 12 h (90 j). L'API renvoie
+  **tous** les intervalles, `null` sans relevé : un arrêt de Jarvis apparaît comme un **trou**.
+- Graphiques (`@mui/x-charts`, composant `ThresholdChart`) conformes aux règles de visualisation
+  du projet :
+  - palette catégorielle validée pour les daltonismes ;
+  - seuils en pointillés aux couleurs de statut ;
+  - trait de 2 px et voile léger sous la courbe ;
+  - un seul axe vertical ;
+  - infobulle au survol, et vue tableau dans « Détails ».
+- Rafraîchissement : 10 s en temps réel, 30 s sinon. Changer de période garde l'affichage
+  précédent, estompé, jusqu'à l'arrivée des nouvelles données.
+
+### 14.5 Conservation
+
+Le worker purge toutes les heures : relevés au-delà de `MONITORING_RETENTION_DAYS` (90 j), journal
+et requêtes au-delà de 180 jours. À 10 s par relevé, 90 jours représentent environ 780 000 lignes
+machine, plus une ligne par serveur et par relevé : quelques centaines de Mo au plus. Si la base
+grossit trop, il suffit d'espacer les relevés ou de raccourcir la conservation.

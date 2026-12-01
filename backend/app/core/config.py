@@ -39,8 +39,10 @@ class Settings(BaseSettings):
     catalog_profile: Literal["dev", "prod"] = "dev"
 
     # --- Monitoring ---
-    monitoring_interval_seconds: int = 30  # fréquence des relevés (machine, serveurs Ollama)
-    monitoring_retention_days: int = 30  # durée de conservation des relevés
+    monitoring_interval_seconds: int = 10  # fréquence des relevés (machine, serveurs Ollama)
+    monitoring_retention_days: int = 90  # durée de conservation des relevés
+    # /proc de la machine hôte monté dans le worker (ex : /host/proc) : sert au débit réseau
+    host_proc_path: str | None = None
 
     # Origines autorisées (séparées par des virgules)
     cors_origins: str = "http://localhost:5173"

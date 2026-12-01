@@ -13,6 +13,9 @@ export default defineConfig({
   build: { chunkSizeWarningLimit: 1000 },
   server: {
     port: 5173,
+    // Dans Docker sur Mac, les événements de modification de fichiers ne traversent pas toujours
+    // le volume monté : on scrute les fichiers (VITE_USE_POLLING=true, cf. docker-compose.yml).
+    watch: process.env.VITE_USE_POLLING === 'true' ? { usePolling: true, interval: 300 } : undefined,
     proxy: {
       '/api': { target: apiTarget, changeOrigin: true },
     },

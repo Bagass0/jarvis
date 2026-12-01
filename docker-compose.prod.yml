@@ -94,6 +94,16 @@ services:
       CATALOG_PROFILE: prod
       POSTGRES_HOST: db
       OLLAMA_BASE_URL: http://ollama:11434
+      HOST_PROC_PATH: /host/proc
+    volumes:
+      - /proc:/host/proc:ro # monitoring : débit réseau du serveur (lecture seule)
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia # monitoring : lecture de l'utilisation, mémoire et température du GPU
+              count: all
+              capabilities: [gpu, utility]
     depends_on:
       backend:
         condition: service_healthy

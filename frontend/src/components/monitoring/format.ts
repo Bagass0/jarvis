@@ -1,45 +1,103 @@
-import type { RangeKey } from '../../api/monitoring';
+import type { RangeKey, Unit } from '../../api/monitoring';
 
 export const RANGE_LABEL: Record<RangeKey, string> = {
-  '1h': '1 h',
+  '15m': 'Temps réel',
   '24h': '24 h',
-  '7d': '7 j',
-  '30d': '30 j',
+  '7d': '7 jours',
+  '30d': '30 jours',
+  '90d': '90 jours',
 };
 
-export function formatMs(ms: number | null | undefined): string {
-  if (ms == null) return '—';
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0).replace('.', ',')} s`;
-}
+/** « sur 24 h », « sur les 15 dernières minutes »… */
+export const RANGE_PHRASE: Record<RangeKey, string> = {
+  '15m': 'sur 15 min',
+  '24h': 'sur 24 h',
+  '7d': 'sur 7 jours',
+  '30d': 'sur 30 jours',
+  '90d': 'sur 90 jours',
+};
 
 export function formatNumber(value: number | null | undefined, digits = 0): string {
   if (value == null) return '—';
   return value.toLocaleString('fr-FR', { maximumFractionDigits: digits, minimumFractionDigits: digits });
 }
 
+export function formatMs(ms: number | null | undefined): string {
+  if (ms == null) return '—';
+  if (ms < 1) return '< 1 ms';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${formatNumber(ms / 1000, ms < 10_000 ? 1 : 0)} s`;
+}
+
 export function formatPercent(value: number | null | undefined): string {
-  return value == null ? '—' : `${formatNumber(value, value < 10 && value % 1 !== 0 ? 1 : 0)} %`;
+  if (value == null) return '—';
+  if (value > 0 && value < 1) return '< 1 %';
+  return `${formatNumber(value, value < 10 && value % 1 !== 0 ? 1 : 0)} %`;
+}
+
+export function formatRate(bytesPerSecond: number | null | undefined): string {
+  if (bytesPerSecond == null) return '—';
+  const units = ['o/s', 'Ko/s', 'Mo/s', 'Go/s'];
+  let value = bytesPerSecond;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i += 1;
+  }
+  return `${formatNumber(value, value < 10 && i > 0 ? 1 : 0)} ${units[i]}`;
+}
+
+/** Valeur complète, avec son unité (cartes, infobulles, tableaux). */
+export function formatValue(value: number | null | undefined, unit: Unit): string {
+  switch (unit) {
+    case 'percent':
+      return formatPercent(value);
+    case 'ms':
+      return formatMs(value);
+    case 'tps':
+      return value == null ? '—' : `${formatNumber(value, 1)} tok/s`;
+    case 'bytes_per_s':
+      return formatRate(value);
+    case 'celsius':
+      return value == null ? '—' : `${formatNumber(value)} °C`;
+    default:
+      return formatNumber(value);
+  }
+}
+
+/** Graduation d'axe : courte (l'unité figure dans le titre ou l'infobulle). */
+export function formatAxis(value: number, unit: Unit): string {
+  switch (unit) {
+    case 'percent':
+      return `${formatNumber(value)} %`;
+    case 'ms':
+      return value >= 1000 ? `${formatNumber(value / 1000)} s` : `${formatNumber(value)} ms`;
+    case 'bytes_per_s':
+      return formatRate(value).replace('/s', '');
+    case 'celsius':
+      return `${formatNumber(value)}°`;
+    default:
+      return formatNumber(value);
+  }
 }
 
 /** Libellé court d'un instant sur l'axe du temps, selon la période affichée. */
 export function formatTick(date: Date, range: RangeKey): string {
-  if (range === '1h' || range === '24h') {
+  if (range === '15m' || range === '24h') {
     return date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
   }
-  if (range === '7d') {
-    return date.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' }) + ` ${date.getHours()} h`;
-  }
+  if (range === '7d') return date.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' });
   return date.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
 }
 
 /** Libellé complet (infobulles, tableaux). */
-export function formatDateTime(date: Date | string): string {
+export function formatDateTime(date: Date | string, withSeconds = false): string {
   return new Date(date).toLocaleString('fr-FR', {
     day: 'numeric',
     month: 'short',
     hour: '2-digit',
     minute: '2-digit',
+    ...(withSeconds ? { second: '2-digit' } : {}),
   });
 }
 

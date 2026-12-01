@@ -1,4 +1,4 @@
-"""Collecte du monitoring : relevés périodiques, détection d'incidents, journal d'événements.
+"""Collecte du monitoring : relevés périodiques, alertes sur seuils, journal d'événements.
 
 La boucle `Monitor.run()` tourne dans le service `worker`, en parallèle des tâches de fond.
 """
@@ -6,9 +6,10 @@ La boucle `Monitor.run()` tourne dans le service `worker`, en parallèle des tâ
 import asyncio
 import logging
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal
 
 import psutil
 from sqlalchemy import delete, func, select, text
@@ -27,13 +28,14 @@ from app.models.monitoring import (
     ProviderSample,
     SystemSample,
 )
+from app.services.metrics_catalog import METRICS_BY_KEY, Status, Thresholds, load_thresholds
 
 logger = logging.getLogger("jarvis.monitoring")
 
 EVENTS_RETENTION = timedelta(days=180)  # journal et requêtes : gardés plus longtemps
-ALERT_HIGH_PERCENT = 90.0  # mémoire / disque : alerte au-dessus
-ALERT_CLEAR_PERCENT = 85.0  # … et fin d'alerte en dessous (évite les alertes en rafale)
 CLEANUP_EVERY_SECONDS = 3600
+SUSTAINED_SAMPLES = 3  # une alerte n'est levée (ou levée) qu'après 3 relevés consécutifs
+ALERTED_METRICS = ("cpu", "memory", "swap", "disk", "gpu_util", "gpu_memory", "gpu_temp")
 
 
 # ---------------------------------------------------------------- journal d'événements
@@ -70,15 +72,6 @@ def provider_transition(previous: bool | None, online: bool) -> Literal["down", 
     return "up" if online else "down"
 
 
-def threshold_transition(alert_active: bool, percent: float) -> Literal["raised", "cleared"] | None:
-    """Alerte avec hystérésis : déclenchée au-dessus de 90 %, levée en dessous de 85 %."""
-    if not alert_active and percent >= ALERT_HIGH_PERCENT:
-        return "raised"
-    if alert_active and percent < ALERT_CLEAR_PERCENT:
-        return "cleared"
-    return None
-
-
 def human_duration(delta: timedelta) -> str:
     minutes = int(delta.total_seconds() // 60)
     if minutes < 60:
@@ -89,17 +82,133 @@ def human_duration(delta: timedelta) -> str:
     return f"{hours // 24} j"
 
 
-def read_system() -> dict[str, float | int]:
-    """Processeur, mémoire et disque de la machine qui fait tourner Docker.
+@dataclass
+class AlertTracker:
+    """Alerte d'une mesure, avec confirmation : il faut SUSTAINED_SAMPLES relevés de suite au
+    même niveau pour changer d'état (évite les alertes sur un pic d'une seconde)."""
+
+    level: Status = "ok"
+    candidate: Status = "ok"
+    streak: int = 0
+
+    def update(self, status: Status) -> Status | None:
+        """Retourne le nouveau niveau quand il change, sinon None."""
+        if status == "unknown":
+            return None
+        if status == self.level:
+            self.candidate, self.streak = status, 0
+            return None
+        if status == self.candidate:
+            self.streak += 1
+        else:
+            self.candidate, self.streak = status, 1
+        if self.streak >= SUSTAINED_SAMPLES:
+            self.level, self.streak = status, 0
+            return status
+        return None
+
+
+# ---------------------------------------------------------------- lecture de la machine
+def _percent(used: float | None, total: float | None) -> float | None:
+    if used is None or not total:
+        return None
+    return used / total * 100
+
+
+def sample_values(sample: SystemSample) -> dict[str, float | None]:
+    """Valeurs des mesures « machine » d'un relevé, dans les unités du catalogue."""
+    rx, tx = sample.net_rx_bytes_per_s, sample.net_tx_bytes_per_s
+    return {
+        "cpu": sample.cpu_percent,
+        "memory": _percent(sample.mem_used_bytes, sample.mem_total_bytes),
+        "swap": _percent(sample.swap_used_bytes, sample.swap_total_bytes),
+        "disk": _percent(sample.disk_used_bytes, sample.disk_total_bytes),
+        "network": None if rx is None or tx is None else rx + tx,
+        "gpu_util": sample.gpu_util_percent,
+        "gpu_memory": _percent(sample.gpu_mem_used_bytes, sample.gpu_mem_total_bytes),
+        "gpu_temp": sample.gpu_temp_c,
+        "db_latency": sample.db_latency_ms,
+    }
+
+
+def read_network_counters(host_proc: str | None) -> tuple[int, int] | None:
+    """Octets reçus / envoyés par la machine (toutes interfaces sauf la boucle locale).
+
+    Dans un conteneur, psutil ne voit que le réseau du conteneur : on lit donc celui de la
+    machine via son /proc monté (HOST_PROC_PATH), processus 1 = espace réseau de la machine.
+    """
+    if not host_proc:
+        return None
+    try:
+        lines = Path(host_proc, "1", "net", "dev").read_text().splitlines()[2:]
+    except OSError:
+        return None
+    rx = tx = 0
+    for line in lines:
+        name, _, data = line.partition(":")
+        name = name.strip()
+        if name == "lo" or name.startswith(("veth", "docker", "br-")):
+            continue  # trafic interne à Docker : déjà compté sur l'interface principale
+        fields = data.split()
+        rx += int(fields[0])
+        tx += int(fields[8])
+    return rx, tx
+
+
+class GpuReader:
+    """GPU NVIDIA via NVML (production). Absent (Mac, pas de GPU) : renvoie None sans erreur."""
+
+    def __init__(self) -> None:
+        self.handles: list[Any] = []
+        try:
+            import pynvml
+
+            pynvml.nvmlInit()
+            self.nvml = pynvml
+            self.handles = [
+                pynvml.nvmlDeviceGetHandleByIndex(i) for i in range(pynvml.nvmlDeviceGetCount())
+            ]
+            logger.info("GPU NVIDIA détecté(s) : %d", len(self.handles))
+        except Exception:  # noqa: BLE001 - pas de GPU / pas de pilote : normal sur Mac
+            self.handles = []
+
+    def read(self) -> dict[str, float | int | None]:
+        empty = {"gpu_util_percent": None, "gpu_mem_used_bytes": None,
+                 "gpu_mem_total_bytes": None, "gpu_temp_c": None}
+        if not self.handles:
+            return empty
+        try:
+            nvml = self.nvml
+            utils = [nvml.nvmlDeviceGetUtilizationRates(h).gpu for h in self.handles]
+            memories = [nvml.nvmlDeviceGetMemoryInfo(h) for h in self.handles]
+            temps = [
+                nvml.nvmlDeviceGetTemperature(h, nvml.NVML_TEMPERATURE_GPU) for h in self.handles
+            ]
+        except Exception:  # noqa: BLE001
+            logger.exception("Lecture du GPU impossible")
+            return empty
+        return {
+            "gpu_util_percent": sum(utils) / len(utils),
+            "gpu_mem_used_bytes": sum(m.used for m in memories),
+            "gpu_mem_total_bytes": sum(m.total for m in memories),
+            "gpu_temp_c": max(temps),
+        }
+
+
+def read_system() -> dict[str, float | int | None]:
+    """Processeur, mémoire, swap et disque de la machine qui fait tourner Docker.
 
     Sur Mac (Docker Desktop), c'est la machine virtuelle de Docker, pas le Mac entier.
     """
     memory = psutil.virtual_memory()
+    swap = psutil.swap_memory()
     disk = psutil.disk_usage("/")
     return {
         "cpu_percent": psutil.cpu_percent(interval=None),
         "mem_used_bytes": memory.total - memory.available,
         "mem_total_bytes": memory.total,
+        "swap_used_bytes": swap.used,
+        "swap_total_bytes": swap.total,
         "disk_used_bytes": disk.used,
         "disk_total_bytes": disk.total,
     }
@@ -111,8 +220,11 @@ class Monitor:
         settings = get_settings()
         self.interval = settings.monitoring_interval_seconds
         self.retention = timedelta(days=settings.monitoring_retention_days)
+        self.host_proc = settings.host_proc_path
         self.online: dict[int, bool] = {}  # dernier état connu de chaque serveur
-        self.alerts: set[str] = set()  # alertes en cours ("mem", "disk")
+        self.alerts = {key: AlertTracker() for key in ALERTED_METRICS}
+        self.net_previous: tuple[float, int, int] | None = None
+        self.gpu = GpuReader()
         self.last_cleanup = 0.0
 
     async def start(self) -> None:
@@ -127,7 +239,7 @@ class Monitor:
             self.online = {provider_id: online for provider_id, online in rows.all()}
 
             gap = datetime.now(UTC) - last_sample if last_sample else None
-            if gap is not None and gap > timedelta(seconds=self.interval * 3):
+            if gap is not None and gap > timedelta(seconds=max(self.interval * 3, 90)):
                 await add_event(
                     db,
                     EventLevel.WARNING,
@@ -138,6 +250,22 @@ class Monitor:
             else:
                 await add_event(db, EventLevel.INFO, "worker", "Worker démarré.")
             await db.commit()
+
+    def _network_rate(self) -> tuple[float | None, float | None]:
+        counters = read_network_counters(self.host_proc)
+        if counters is None:
+            return None, None
+        now = time.monotonic()
+        previous, self.net_previous = self.net_previous, (now, *counters)
+        if previous is None:
+            return None, None
+        elapsed = now - previous[0]
+        if elapsed <= 0:
+            return None, None
+        return (
+            max(0.0, (counters[0] - previous[1]) / elapsed),
+            max(0.0, (counters[1] - previous[2]) / elapsed),
+        )
 
     async def _probe(self, provider: Provider) -> tuple[ProviderHealth, list[LoadedModel]]:
         client = get_llm_provider(provider)
@@ -150,8 +278,33 @@ class Monitor:
                 pass
         return health, loaded
 
+    async def _check_thresholds(
+        self, db: AsyncSession, sample: SystemSample, thresholds: dict[str, Thresholds]
+    ) -> None:
+        values = sample_values(sample)
+        for key in ALERTED_METRICS:
+            value = values[key]
+            change = self.alerts[key].update(thresholds[key].status(value))
+            if change is None:
+                continue
+            metric = METRICS_BY_KEY[key]
+            shown = f"{value:.0f} °C" if metric.unit == "celsius" else f"{value:.0f} %"
+            if change == "ok":
+                await add_event(db, EventLevel.INFO, "machine", f"{metric.label} revenu(e) à la normale : {shown}.")
+            else:
+                limit = thresholds[key].critical if change == "critical" else thresholds[key].warning
+                await add_event(
+                    db,
+                    EventLevel.ERROR if change == "critical" else EventLevel.WARNING,
+                    "machine",
+                    f"{metric.label} au-dessus du seuil {'critique' if change == 'critical' else 'd’attention'} "
+                    f"({shown}, seuil {limit:g}).",
+                )
+
     async def tick(self) -> None:
         system = await asyncio.to_thread(read_system)
+        gpu = await asyncio.to_thread(self.gpu.read)
+        rx, tx = self._network_rate()
 
         async with SessionLocal() as db:
             start = time.perf_counter()
@@ -163,18 +316,21 @@ class Monitor:
             providers = (
                 await db.scalars(select(Provider).where(Provider.is_active.is_(True)))
             ).all()
+            thresholds = await load_thresholds(db)
 
         probes = await asyncio.gather(*(self._probe(p) for p in providers))
 
         async with SessionLocal() as db:
-            db.add(
-                SystemSample(
-                    **system,
-                    db_latency_ms=db_latency_ms,
-                    jobs_queued=jobs.get(JobStatus.QUEUED, 0),
-                    jobs_running=jobs.get(JobStatus.RUNNING, 0),
-                )
+            sample = SystemSample(
+                **system,
+                **gpu,
+                net_rx_bytes_per_s=rx,
+                net_tx_bytes_per_s=tx,
+                db_latency_ms=db_latency_ms,
+                jobs_queued=jobs.get(JobStatus.QUEUED, 0),
+                jobs_running=jobs.get(JobStatus.RUNNING, 0),
             )
+            db.add(sample)
             for provider, (health, loaded) in zip(providers, probes, strict=True):
                 db.add(
                     ProviderSample(
@@ -198,23 +354,7 @@ class Monitor:
                 elif change == "up":
                     await add_event(db, EventLevel.INFO, provider.name, "Serveur de nouveau joignable.")
                 self.online[provider.id] = health.online
-
-            usage = {
-                "mem": ("Mémoire", system["mem_used_bytes"] / system["mem_total_bytes"] * 100),
-                "disk": ("Disque", system["disk_used_bytes"] / system["disk_total_bytes"] * 100),
-            }
-            for key, (label, percent) in usage.items():
-                match threshold_transition(key in self.alerts, percent):
-                    case "raised":
-                        self.alerts.add(key)
-                        await add_event(
-                            db, EventLevel.WARNING, "machine", f"{label} presque pleine : {percent:.0f} %."
-                        )
-                    case "cleared":
-                        self.alerts.discard(key)
-                        await add_event(
-                            db, EventLevel.INFO, "machine", f"{label} revenue à {percent:.0f} %."
-                        )
+            await self._check_thresholds(db, sample, thresholds)
             await db.commit()
 
         if time.monotonic() - self.last_cleanup > CLEANUP_EVERY_SECONDS:
@@ -245,8 +385,10 @@ class Monitor:
                 logger.exception("Démarrage du monitoring impossible, nouvel essai dans 5 s")
                 await asyncio.sleep(5)
         while True:
+            started = time.monotonic()
             try:
                 await self.tick()
             except Exception:  # noqa: BLE001 - un relevé raté ne doit pas arrêter la boucle
                 logger.exception("Relevé de monitoring impossible")
-            await asyncio.sleep(self.interval)
+            # Rythme régulier, même si le relevé a pris un peu de temps
+            await asyncio.sleep(max(1.0, self.interval - (time.monotonic() - started)))

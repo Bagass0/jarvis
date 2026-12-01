@@ -1,9 +1,11 @@
 // Monitoring (superAdmin) : types et appels API — voir backend/app/schemas/monitoring.py
 import { api } from './client';
 
-export type RangeKey = '1h' | '24h' | '7d' | '30d';
+export type RangeKey = '15m' | '24h' | '7d' | '30d' | '90d';
 export type EventLevel = 'info' | 'warning' | 'error';
-export type ServiceStatus = 'ok' | 'warning' | 'down';
+export type Status = 'ok' | 'warning' | 'critical' | 'unknown';
+export type Unit = 'percent' | 'ms' | 'tps' | 'bytes_per_s' | 'celsius' | 'count';
+export type Direction = 'above' | 'below';
 
 export interface MonitoringEvent {
   id: number;
@@ -13,13 +15,25 @@ export interface MonitoringEvent {
   message: string;
 }
 
-export interface ServiceInfo {
+export interface Metric {
   key: string;
-  name: string;
-  status: ServiceStatus;
-  detail: string;
-  since: string | null;
-  latency_ms: number | null;
+  section: 'machine' | 'ia' | 'serveurs';
+  label: string;
+  unit: Unit;
+  description: string;
+  direction: Direction | null;
+  warning: number | null;
+  critical: number | null;
+  default_warning: number | null;
+  default_critical: number | null;
+  available: boolean;
+  value: number | null;
+  value_kind: 'current' | 'average' | 'total';
+  average: number | null;
+  extreme: number | null; // max (ou min quand « trop bas = mauvais »)
+  status: Status;
+  within_pct: number | null;
+  series: (number | null)[];
 }
 
 export interface LoadedModelInfo {
@@ -28,7 +42,7 @@ export interface LoadedModelInfo {
   vram_bytes: number;
 }
 
-export interface ProviderLive {
+export interface ProviderCard {
   id: number;
   name: string;
   is_primary: boolean;
@@ -36,72 +50,88 @@ export interface ProviderLive {
   version: string | null;
   error: string | null;
   latency_ms: number | null;
-  loaded_models: LoadedModelInfo[];
+  status: Status;
   availability_pct: number | null;
+  average_latency_ms: number | null;
+  max_latency_ms: number | null;
+  within_pct: number | null;
+  has_gpu: boolean | null;
+  loaded_models: LoadedModelInfo[];
+  latency_series: (number | null)[];
+  memory_series: (number | null)[];
 }
 
-export interface MachineInfo {
-  label: string;
-  is_docker_desktop: boolean;
-  cpu_count: number;
-  cpu_percent: number;
-  mem_used_bytes: number;
-  mem_total_bytes: number;
-  disk_used_bytes: number;
-  disk_total_bytes: number;
-  sampled_at: string;
-}
-
-export interface ModelUsage {
-  model_tag: string;
+export interface ModelFit {
+  provider_id: number;
   provider_name: string;
+  tag: string;
+  display_name: string | null;
+  size_bytes: number | null;
+  gpu_share: number | null;
   requests: number;
   errors: number;
   avg_tokens_per_second: number | null;
   avg_ttft_ms: number | null;
+  avg_load_ms: number | null;
+  status: Status;
+  verdict: string;
+  reasons: string[];
 }
 
-export interface UsageSummary {
-  requests: number;
-  errors: number;
-  cancelled: number;
-  avg_tokens_per_second: number | null;
-  avg_ttft_ms: number | null;
-  avg_duration_ms: number | null;
-  by_model: ModelUsage[];
+export interface Finding {
+  level: Status;
+  title: string;
+  detail: string;
+  advice: string;
 }
 
-export interface MonitoringOverview {
+export interface Verdict {
+  status: Status;
+  headline: string;
+  findings: Finding[];
+  notes: string[];
+}
+
+export interface Check {
+  key: string;
+  label: string;
+  status: Status;
+  detail: string;
+}
+
+export interface Health {
+  status: Status;
+  headline: string;
+  checks_ok: number;
+  checks_total: number;
+  availability_pct: number | null;
+  incidents: number;
+  checks: Check[];
+}
+
+export interface ThresholdInfo {
+  key: string;
+  warning: number | null;
+  critical: number | null;
+  default_warning: number | null;
+  default_critical: number | null;
+}
+
+export interface Dashboard {
   generated_at: string;
   range: RangeKey;
-  services: ServiceInfo[];
-  providers: ProviderLive[];
-  machine: MachineInfo | null;
-  database_size_bytes: number | null;
-  usage: UsageSummary;
-  recent_events: MonitoringEvent[];
-}
-
-export interface ProviderSeries {
-  id: number;
-  name: string;
-  latency_ms: (number | null)[];
-  availability_pct: (number | null)[];
-}
-
-export interface MonitoringHistory {
-  range: RangeKey;
+  interval_seconds: number;
   bucket_seconds: number;
   timestamps: string[];
-  cpu_percent: (number | null)[];
-  mem_percent: (number | null)[];
-  disk_percent: (number | null)[];
-  db_latency_ms: (number | null)[];
-  providers: ProviderSeries[];
-  requests: number[];
-  errors: number[];
-  tokens_per_second: (number | null)[];
-  ttft_ms: (number | null)[];
+  machine_label: string;
+  is_docker_desktop: boolean;
+  cpu_count: number;
+  health: Health;
+  metrics: Metric[];
+  providers: ProviderCard[];
+  provider_latency: ThresholdInfo; // seuils du temps de réponse des serveurs Ollama
+  models: ModelFit[];
+  verdict: Verdict;
 }
 
 export interface LLMRequestInfo {
@@ -119,11 +149,14 @@ export interface LLMRequestInfo {
   error: string | null;
 }
 
-export const fetchOverview = (range: RangeKey) =>
-  api<MonitoringOverview>(`/admin/monitoring/overview?range=${range}`);
+export const fetchDashboard = (range: RangeKey) =>
+  api<Dashboard>(`/admin/monitoring/dashboard?range=${range}`);
 
-export const fetchHistory = (range: RangeKey) =>
-  api<MonitoringHistory>(`/admin/monitoring/history?range=${range}`);
+export const saveThreshold = (key: string, warning: number | null, critical: number | null) =>
+  api<void>(`/admin/monitoring/thresholds/${key}`, { method: 'PUT', json: { warning, critical } });
+
+export const resetThreshold = (key: string) =>
+  api<void>(`/admin/monitoring/thresholds/${key}`, { method: 'DELETE' });
 
 export const fetchEvents = (level: EventLevel | null, beforeId?: number) => {
   const params = new URLSearchParams({ limit: '30' });
