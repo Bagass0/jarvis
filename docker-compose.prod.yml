@@ -22,6 +22,11 @@ x-app-env: &app-env
   OLLAMA_BASE_URL: http://ollama:11434
   # Premier démarrage : les modèles du catalogue se téléchargent tout seuls (Administration › Serveurs)
   PULL_MODELS_ON_START: "true"
+  # Recherche sur Internet (bouton « Internet » du chat). SEARXNG_URL= dans .env.prod pour la couper.
+  SEARXNG_URL: ${SEARXNG_URL-http://searxng:8080}
+  # Export des réponses en PDF / Word : nom de l'agence et couleur en en-tête
+  EXPORT_BRAND: ${EXPORT_BRAND:-Jarvis}
+  EXPORT_COLOR: ${EXPORT_COLOR:-#2563eb}
 
 services:
   db:
@@ -51,6 +56,15 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
+  # Moteur de recherche du bouton « Internet » du chat (joignable par le backend uniquement)
+  searxng:
+    image: searxng/searxng:latest
+    restart: unless-stopped
+    environment:
+      SEARXNG_CONTACT_URL: ${SEARXNG_CONTACT_URL:-} # active Wikipédia (voir searxng/settings.yml)
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
 
   backend:
     build:

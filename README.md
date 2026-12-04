@@ -31,10 +31,12 @@ modèles de langage (LLM) gratuits et téléchargeables, exécutés sur ta propr
 | 🧠 **Boutons Fort / Rapide** : le modèle le plus puissant ou le plus réactif, en un clic | ✅ |
 | 🎛️ **Choix libre du modèle** pour chaque conversation | ✅ |
 | 💡 **Raisonnement visible** des modèles « thinking » (bloc dépliable) | ✅ |
+| 🌐 **Recherche sur Internet** (bouton « Internet » du chat) : pages lues et citées, via un moteur auto-hébergé (SearXNG), sans compte ni clé | ✅ |
+| 📤 **Export d'une réponse en PDF ou Word**, aux couleurs de l'agence (nom, couleur) | ✅ |
 | 🗂️ **Historique des conversations** par utilisateur | ✅ |
 | 🛠️ **Interface superAdmin** : ajouter, télécharger, régler et activer des modèles sans toucher au code | ✅ |
 | 🔀 **Bascule de serveur en un clic** : Ollama dans Docker ou Ollama du Mac (GPU) | ✅ |
-| 📈 **Monitoring** (superAdmin) : santé en temps réel, ressources de la machine avec seuils réglables, adéquation de chaque modèle, verdict « faut-il faire évoluer la machine ? », historique 90 jours | ✅ |
+| 📈 **Monitoring** (superAdmin) : processeur, mémoire, GPU et réseau **en direct** (toutes les 2 s), santé, ressources de la machine avec seuils fixes (pression mémoire sur Mac, écriture du swap), adéquation de chaque modèle, verdict « faut-il faire évoluer la machine ? », historique 90 jours | ✅ |
 | ⬇️ **Téléchargement des modèles en arrière-plan**, qui continue même si la page est fermée | ✅ |
 | 🖥️ **Plusieurs serveurs Ollama** (ex. : le Mac + un PC avec une bonne carte graphique) | ✅ |
 | 👥 **Comptes et rôles** (utilisateur, admin, superAdmin) | ✅ |
@@ -191,13 +193,33 @@ n'importe pas les documents sensibles (RH, salaires) puisque toute l'agence y a 
 
 ### Dans le chat
 
-- **« Utiliser la base de connaissances »** (sous la zone de saisie, activé par défaut) : Jarvis cherche
-  dans la base avant de répondre. Désactive-le pour une question qui n'a pas besoin de tes documents
-  (plus rapide).
+- **Base de connaissances** : Jarvis la consulte **à chaque question**, sans bouton. Il ne se sert
+  des passages trouvés que s'ils sont assez proches de la question ; sinon il répond sans (pas de
+  sources affichées).
 - **📎 Pièces jointes** (bouton ou glisser-déposer sur la conversation) : un document court est lu
   **en entier** ; un document long est interrogé par passages, comme la base. Les pièces jointes ne
   sont visibles que dans leur conversation.
-- Sous chaque réponse : les **sources citées**, et les autres passages consultés (repliés).
+- **🌐 « Internet »** (Auto par défaut ; « Désactivé » pour les modèles qui ne savent pas décider), trois positions :
+  - **Auto** : le modèle décide lui-même de chercher, seulement quand la question le demande
+    (actualité, prix, horaires…), deux recherches au plus. Aucun délai quand il ne cherche pas.
+    Réservé aux modèles d'au moins 7 milliards de paramètres qui savent utiliser des outils
+    (ex. : Qwen 3.5 9B, Gemma 4 12B) ;
+  - **Toujours** : recherche avant chaque réponse (quelques secondes de plus à chaque fois) ;
+  - **Désactivé**.
+
+  Jarvis lit les 3 ou 4 meilleures pages et cite celles qu'il utilise (cliquables).
+- Sous chaque réponse : les **sources citées** (documents 📄 ou pages web 🌐), et les autres passages
+  consultés (repliés).
+- **📤 Exporter** (sous chaque réponse) : télécharge la réponse en **PDF** (prêt à envoyer) ou en
+  **Word** (modifiable). Titre de la conversation, tableaux, listes et sources gardés ; en-tête avec
+  le nom de l'agence et la date, numéros de page. Nom et couleur : `EXPORT_BRAND` et `EXPORT_COLOR`
+  dans `.env` / `.env.prod`. Tout est fabriqué sur la machine.
+
+> 🔒 Avec « Internet », **seule la recherche sort de la machine** (les mots-clés de la question,
+> envoyés aux moteurs de recherche par SearXNG, depuis la connexion du bureau). Tes documents et tes
+> conversations restent sur la machine. Pour couper la fonction pour tout le monde : `SEARXNG_URL=`
+> (vide) dans `.env` ou `.env.prod`. Wikipédia n'est interrogé que si `SEARXNG_CONTACT_URL` est
+> renseigné (adresse de contact exigée par Wikimedia).
 
 > Comment ça marche : chaque document est découpé en passages, transformés en vecteurs par le
 > modèle d'**embeddings** (`qwen3-embedding`). À chaque question, Jarvis combine une recherche
@@ -341,6 +363,7 @@ make prod
 | `make migration m="..."` | Crée une migration de base de données après modification d'un modèle |
 | `make shell-db` | Terminal SQL sur la base |
 | `make prod` / `make prod-down` / `make prod-logs` / `make prod-ps` | Production (Mac, Linux + GPU NVIDIA ou Linux sans GPU : détecté) |
+| `make host-agent` / `make host-agent-remove` | Mac : installe ou retire l'agent de mesure du Mac (GPU, mémoire) pour le monitoring |
 | `cd frontend && npm run build` | Vérifie les types et construit le frontend |
 
 ---
@@ -368,34 +391,45 @@ make prod
 
 ## Monitoring
 
-**Administration › Monitoring** (superAdmin uniquement) répond à trois questions : *tout va-t-il
-bien ?*, *la machine suffit-elle ?*, *chaque modèle est-il adapté à la machine ?*
+L’onglet **Monitoring** (en haut, superAdmin uniquement) a trois vues, chacune répond à une
+seule question :
 
-| Bloc | Contenu |
-|---|---|
-| **Santé** | bandeau « Tout fonctionne normalement / Attention / Problème », nombre de mesures au vert, disponibilité, incidents, temps de réponse depuis ton appareil |
-| **Faut-il faire évoluer la machine ?** | verdict et recommandations (mémoire saturée, swap, processeur, disque, GPU, modèles trop lourds…) |
-| **Machine** | processeur, mémoire, swap, disque, réseau, et en production GPU NVIDIA (utilisation, mémoire, température) |
-| **GPU** | pour chaque serveur Ollama qui utilise un GPU (dont celui du Mac) : **mémoire GPU occupée par les modèles** et **activité du GPU** (part du temps passée à générer des réponses, estimée), avec seuils |
-| **Modèles** | pour chaque modèle : mémoire occupée, **part sur le GPU** (le reste déborde sur le processeur), vitesse, délai avant le 1er mot, verdict *Adapté / Limite / Trop lourd / Trop lent* |
-| **IA** | délai avant le 1er mot, vitesse de génération, taux d'erreur, requêtes, base de données |
-| **Serveurs Ollama** | temps de réponse, disponibilité, modèles en mémoire |
-| **Journal** (onglet) | événements (seuils franchis, serveur injoignable puis revenu, démarrages, téléchargements) et dernières requêtes |
+| Vue | Question | Contenu |
+|---|---|---|
+| **Résumé** | Tout va-t-il bien ? Faut-il faire évoluer la machine ? | bandeau de santé (disponibilité, incidents, temps de réponse), verdict et recommandations, **adéquation de chaque modèle** (part sur le GPU, vitesse, *Adapté / Limite / Trop lourd / Trop lent*) |
+| **Mesures** | Que se passe-t-il ? | toutes les mesures au même format. **En direct** (toutes les 2 s) : processeur, mémoire, écriture du swap, disque, réseau, **utilisation du GPU et RAM qu'il occupe**, modèles chargés. **Sur 24 h** : IA (délai avant le 1er mot, vitesse, erreurs, requêtes) et serveurs. Un clic sur une mesure ouvre son **historique**, de 15 min à 90 jours |
+| **Journal** | Que s'est-il passé ? | événements (seuils franchis, serveur injoignable puis revenu, démarrages, téléchargements) et dernières requêtes |
 
-Chaque carte affiche la valeur actuelle, la moyenne et le maximum, une courbe avec les **points de
-surveillance** (seuils *Attention* et *Critique* en pointillés), et la part du temps passé dans les
-seuils. **Détails** ouvre la grande courbe, sa vue en tableau, et permet de **régler les seuils**.
+Chaque tuile affiche la valeur, son état (couleur de l'icône) et une petite courbe. Un clic ouvre
+le détail : période au choix, grande courbe avec les **points de surveillance** (seuils *Attention*
+et *Critique* en pointillés) ou vue en tableau, moyenne, maximum et part du temps dans les seuils. Les seuils sont **fixes** (choisis
+pour cette machine, voir `tech.md` §14.2) : sur Mac, c'est la **pression mémoire** et l'**écriture du
+swap** qui comptent, pas le pourcentage de mémoire utilisée.
 
-- Périodes : **Temps réel** (15 min, rafraîchi toutes les 10 s), 24 h, 7 jours, 30 jours, 90 jours.
-- Un relevé toutes les **10 s**, conservé **90 jours**. Journal et requêtes : 180 jours. Réglages :
-  `MONITORING_INTERVAL_SECONDS` et `MONITORING_RETENTION_DAYS`.
+- **En direct** : une mesure toutes les **2 s**, poussée à la page (pas de rafraîchissement).
+- **Historique** : 15 min, 24 h, 7 jours, 30 jours, 90 jours. Un relevé toutes les **10 s** (moyenne
+  des mesures en direct), conservé **90 jours**. Journal et requêtes : 180 jours. Réglages :
+  `MONITORING_LIVE_SECONDS`, `MONITORING_INTERVAL_SECONDS` et `MONITORING_RETENTION_DAYS`.
 - Une alerte n'est levée qu'après **30 s de dépassement continu** : un pic isolé ne déclenche rien.
+  Le GPU, lui, est à ~100 % pendant chaque réponse, ce qui est normal : il est jugé sur **5 minutes**.
 
-> Sur Mac, les chiffres « Machine » sont ceux de la machine virtuelle de Docker, pas du Mac entier
-> (choix « 100 % Docker »). Le GPU du Mac est suivi via Ollama (section GPU) : mémoire occupée et
-> activité estimée ; son taux d'utilisation exact et sa mémoire totale ne sont pas visibles depuis Docker. Les verdicts par modèle restent fiables : ils s'appuient sur ce
-> qu'Ollama rapporte (mémoire, part sur le GPU, vitesse). En production sur Linux, tous les chiffres
-> sont ceux du serveur.
+### Mesurer le Mac lui-même (agent de mesure)
+
+Sur Mac, Docker tourne dans une machine virtuelle : depuis Docker, on ne voit **ni le GPU du Mac,
+ni sa vraie mémoire**. Un petit **agent de mesure** ([scripts/host_agent.py](scripts/host_agent.py),
+Python fourni avec macOS, aucune installation) tourne donc sur le Mac et donne au monitoring :
+processeur, mémoire, swap, disque et réseau du Mac, **utilisation et mémoire du GPU** (puce Apple).
+
+- Installé et relancé automatiquement par `make dev` et `make prod` sur Mac ; à la main :
+  `make host-agent`. Il démarre ensuite avec la session du Mac (LaunchAgent
+  `~/Library/LaunchAgents/local.jarvis.host-agent.plist`).
+- Lecture seule, sans droits administrateur, n'écoute qu'en local (`127.0.0.1:9101`).
+- Pour le retirer : `make host-agent-remove`.
+- Sans l'agent, Jarvis affiche les chiffres de la machine virtuelle de Docker, le signale, et le GPU
+  n'est suivi que via Ollama (mémoire des modèles, activité estimée).
+- Non mesurable sans droits administrateur : la température du GPU d'un Mac.
+
+En production sur Linux, tous les chiffres sont ceux du serveur (GPU NVIDIA via NVML) : pas d'agent.
 
 ---
 
@@ -408,6 +442,7 @@ seuils. **Détails** ouvre la grande courbe, sa vue en tableau, et permet de **r
 - **Phase 2 bis** : synchronisation d'un NAS ✅ ; à venir : lecture des documents scannés (OCR),
   dossiers réservés aux admins.
 - **Phase 3 — Confort** : renommer / rechercher des conversations, envoi d'images aux modèles
-  vision, prompts système personnalisés, export des conversations.
-- **Phase 4 — Agents** : outils (recherche web locale, exécution de code, calendrier…) via les
+  vision, prompts système personnalisés, génération de diapositives (modèle PowerPoint de l'agence).
+- **Phase 4 — Agents** : recherche sur Internet ✅ (bouton « Internet », mode Auto où le modèle
+  décide lui-même) ; à venir : d'autres outils (exécution de code, calendrier…) via les
   modèles compatibles « tools ».

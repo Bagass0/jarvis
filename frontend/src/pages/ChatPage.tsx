@@ -16,7 +16,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link as RouterLink, useNavigate, useParams } from 'react-router';
 
 import { streamSSE } from '../api/client';
-import { createConversation, fetchConversation, fetchModels } from '../api/endpoints';
+import { createConversation, fetchConversation, fetchModels, loadModel } from '../api/endpoints';
 import {
   deleteAttachment,
   fetchAttachments,
@@ -44,6 +44,7 @@ interface LiveExchange {
   modelTag: string | null;
   sources: Source[];
   notices: string[];
+  status: string | null;
 }
 
 const SUGGESTIONS = [
@@ -62,7 +63,7 @@ export default function ChatPage() {
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const [drawerOpen, setDrawerOpen] = useState(false);
   const notify = useNotify((s) => s.notify);
-  const { useLibrary, setUseLibrary } = useChatPrefs();
+  const { webMode, setWebMode } = useChatPrefs();
   const [uploading, setUploading] = useState(0);
   const [dragging, setDragging] = useState(false);
 
@@ -81,12 +82,18 @@ export default function ChatPage() {
   });
   const attachments = activeId !== null ? (attachmentsQuery.data ?? []) : [];
   // La base de connaissances contient-elle des documents ? (sinon, pas d'interrupteur)
-  const libraryStats = useQuery({ queryKey: ['library', 'stats'], queryFn: fetchLibraryStats });
+  const libraryStats = useQuery({
+    queryKey: ['library', 'stats'],
+    queryFn: fetchLibraryStats,
+  });
   const libraryAvailable = (libraryStats.data?.ready ?? 0) > 0;
 
   const [selectedModelId, setSelectedModelId] = useState<number | null>(null);
   const [live, setLive] = useState<LiveExchange | null>(null);
-  const [error, setError] = useState<{ convId: number | null; message: string } | null>(null);
+  const [error, setError] = useState<{
+    convId: number | null;
+    message: string;
+  } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -102,12 +109,17 @@ export default function ChatPage() {
   const isAvailable = (id: number | null | undefined): id is number =>
     id != null && !!models?.models.some((m) => m.id === id);
   const effectiveModelId =
-    [
-      selectedModelId,
-      conversationQuery.data?.model_id,
-      models?.default_strong_id,
-      models?.models[0]?.id,
-    ].find(isAvailable) ?? null;
+    [selectedModelId, conversationQuery.data?.model_id, models?.default_strong_id, models?.models[0]?.id].find(
+      isAvailable,
+    ) ?? null;
+  // Internet « Auto » : seulement avec un modèle qui sait décider seul (sinon, pas de recherche)
+  const webAutoAvailable = !!models?.models.find((m) => m.id === effectiveModelId)?.web_auto;
+  const effectiveWebMode = !models?.web_search || (webMode === 'auto' && !webAutoAvailable) ? 'off' : webMode;
+
+  // Le modèle choisi se charge en mémoire tout de suite : le premier message n'attend pas.
+  useEffect(() => {
+    if (effectiveModelId != null) loadModel(effectiveModelId).catch(() => undefined);
+  }, [effectiveModelId]);
 
   // ---------------------------------------------------------------- messages affichés
   const serverMessages = activeId !== null ? (conversationQuery.data?.messages ?? []) : [];
@@ -120,12 +132,20 @@ export default function ChatPage() {
       thinking: m.thinking,
       modelTag: m.model_tag,
       sources: m.sources,
+      exportPath:
+        m.role === 'assistant' && m.content ? `/conversations/${activeId}/messages/${m.id}/export` : undefined,
     }));
   if (live && live.convId === activeId) {
     const last = serverMessages.at(-1);
     // Le serveur enregistre le message utilisateur dès l'envoi : on évite de l'afficher deux fois.
     if (!(last?.role === 'user' && last.content === live.userContent)) {
-      items.push({ key: 'live-user', role: 'user', content: live.userContent, thinking: null, modelTag: null });
+      items.push({
+        key: 'live-user',
+        role: 'user',
+        content: live.userContent,
+        thinking: null,
+        modelTag: null,
+      });
     }
     items.push({
       key: 'live-assistant',
@@ -136,6 +156,7 @@ export default function ChatPage() {
       streaming: true,
       sources: live.sources,
       notices: live.notices,
+      status: live.status,
     });
   }
   const streaming = live !== null;
@@ -153,7 +174,9 @@ export default function ChatPage() {
   /** Conversation courante, créée si besoin (une pièce jointe peut précéder le premier message). */
   async function ensureConversation(): Promise<number> {
     if (activeId !== null) return activeId;
-    const conversation = await createConversation({ model_id: effectiveModelId });
+    const conversation = await createConversation({
+      model_id: effectiveModelId,
+    });
     navigate(`/chat/${conversation.id}`);
     queryClient.invalidateQueries({ queryKey: ['conversations'] });
     return conversation.id;
@@ -170,7 +193,9 @@ export default function ChatPage() {
       } else if (result.duplicates.length) {
         notify('Ce fichier est déjà joint à la conversation.', 'info');
       }
-      await queryClient.invalidateQueries({ queryKey: ['attachments', convId] });
+      await queryClient.invalidateQueries({
+        queryKey: ['attachments', convId],
+      });
     } catch (err) {
       notify(errorMessage(err), 'error');
     } finally {
@@ -182,7 +207,9 @@ export default function ChatPage() {
     if (activeId === null) return;
     try {
       await deleteAttachment(activeId, id);
-      await queryClient.invalidateQueries({ queryKey: ['attachments', activeId] });
+      await queryClient.invalidateQueries({
+        queryKey: ['attachments', activeId],
+      });
     } catch (err) {
       notify(errorMessage(err), 'error');
     }
@@ -202,17 +229,33 @@ export default function ChatPage() {
     let aborted = false;
     try {
       if (convId === null) {
-        const conversation = await createConversation({ model_id: effectiveModelId });
+        const conversation = await createConversation({
+          model_id: effectiveModelId,
+        });
         convId = conversation.id;
         navigate(`/chat/${conversation.id}`);
       }
-      setLive({ convId, userContent: text, content: '', thinking: '', modelTag: null, sources: [], notices: [] });
+      setLive({
+        convId,
+        userContent: text,
+        content: '',
+        thinking: '',
+        modelTag: null,
+        sources: [],
+        notices: [],
+        status: null,
+      });
 
       const controller = new AbortController();
       abortRef.current = controller;
       const events = streamSSE<ChatEvent>(
         `/conversations/${convId}/messages`,
-        { content: text, model_id: effectiveModelId, use_library: useLibrary && libraryAvailable },
+        {
+          content: text,
+          model_id: effectiveModelId,
+          use_library: libraryAvailable,
+          web: effectiveWebMode,
+        },
         controller.signal,
       );
       for await (const event of events) {
@@ -221,10 +264,12 @@ export default function ChatPage() {
           queryClient.invalidateQueries({ queryKey: ['conversations'] });
         } else if (event.type === 'sources') {
           setLive((s) => s && { ...s, sources: event.sources });
+        } else if (event.type === 'status') {
+          setLive((s) => s && { ...s, status: event.message });
         } else if (event.type === 'notice') {
           setLive((s) => s && { ...s, notices: [...s.notices, event.message] });
         } else if (event.type === 'thinking') {
-          setLive((s) => s && { ...s, thinking: s.thinking + event.content });
+          setLive((s) => s && { ...s, thinking: s.thinking + event.content, status: null });
         } else if (event.type === 'token') {
           setLive((s) => s && { ...s, content: s.content + event.content });
         } else if (event.type === 'error') {
@@ -239,7 +284,9 @@ export default function ChatPage() {
       if (convId !== null) {
         // Après un « Stop », le serveur enregistre la réponse partielle : on lui laisse un instant.
         if (aborted) await new Promise((resolve) => setTimeout(resolve, 400));
-        await queryClient.refetchQueries({ queryKey: ['conversation', convId] });
+        await queryClient.refetchQueries({
+          queryKey: ['conversation', convId],
+        });
         queryClient.invalidateQueries({ queryKey: ['conversations'] });
       }
       setLive(null);
@@ -258,9 +305,7 @@ export default function ChatPage() {
   const title = activeId !== null ? (conversationQuery.data?.title ?? '…') : 'Nouvelle conversation';
   const empty = items.length === 0 && !conversationQuery.isLoading;
 
-  const sidebar = (
-    <ConversationSidebar activeId={activeId} onNavigate={() => setDrawerOpen(false)} />
-  );
+  const sidebar = <ConversationSidebar activeId={activeId} onNavigate={() => setDrawerOpen(false)} />;
 
   return (
     <Box sx={{ display: 'flex', flex: 1, minWidth: 0 }}>
@@ -269,11 +314,25 @@ export default function ChatPage() {
           {sidebar}
         </Drawer>
       ) : (
-        <Box sx={{ borderRight: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>{sidebar}</Box>
+        <Box
+          sx={{
+            borderRight: 1,
+            borderColor: 'divider',
+            bgcolor: 'background.paper',
+          }}
+        >
+          {sidebar}
+        </Box>
       )}
 
       <Box
-        sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}
+        sx={{
+          flex: 1,
+          minWidth: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          position: 'relative',
+        }}
         onDragOver={(e) => {
           if (Array.from(e.dataTransfer.types).includes('Files')) {
             e.preventDefault();
@@ -326,28 +385,38 @@ export default function ChatPage() {
           <Typography noWrap sx={{ flex: 1, minWidth: 120, fontWeight: 600 }}>
             {title}
           </Typography>
-          <ModelSelector
-            data={models}
-            value={effectiveModelId}
-            onChange={setSelectedModelId}
-            disabled={streaming}
-          />
+          <ModelSelector data={models} value={effectiveModelId} onChange={setSelectedModelId} disabled={streaming} />
         </Stack>
 
         {/* Messages */}
         <Box ref={scrollRef} sx={{ flex: 1, overflowY: 'auto' }}>
           <Container maxWidth="md" sx={{ py: 3 }}>
             {empty ? (
-              <Stack spacing={2} sx={{ alignItems: 'center', textAlign: 'center', mt: { xs: 4, md: 10 } }}>
+              <Stack
+                spacing={2}
+                sx={{
+                  alignItems: 'center',
+                  textAlign: 'center',
+                  mt: { xs: 4, md: 10 },
+                }}
+              >
                 <JarvisLogo size={56} />
                 <Typography variant="h5" sx={{ fontWeight: 700 }}>
-                  Bonjour{user?.full_name ? ` ${user.full_name.split(' ')[0]}` : ''}, que puis-je faire pour toi ?
+                  Bonjour
+                  {user?.full_name ? ` ${user.full_name.split(' ')[0]}` : ''}, que puis-je faire pour toi ?
                 </Typography>
                 <Typography color="text.secondary">
-                  Choisis <b>Fort</b> pour les questions difficiles, <b>Rapide</b> pour les réponses
-                  instantanées.
+                  Choisis <b>Fort</b> pour les questions difficiles, <b>Rapide</b> pour les réponses instantanées.
                 </Typography>
-                <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', justifyContent: 'center', pt: 1 }}>
+                <Stack
+                  direction="row"
+                  sx={{
+                    gap: 1,
+                    flexWrap: 'wrap',
+                    justifyContent: 'center',
+                    pt: 1,
+                  }}
+                >
                   {SUGGESTIONS.map((suggestion) => (
                     <Chip
                       key={suggestion}
@@ -390,8 +459,7 @@ export default function ChatPage() {
             )}
             {noModel && (
               <Alert severity="warning" sx={{ mb: 1 }}>
-                Aucun modèle n'est disponible. Un superAdmin doit en activer un dans
-                Administration › Modèles.
+                Aucun modèle n'est disponible. Un superAdmin doit en activer un dans Administration › Modèles.
               </Alert>
             )}
             <ChatInput
@@ -403,9 +471,10 @@ export default function ChatPage() {
               uploading={uploading}
               onAttach={attach}
               onRemoveAttachment={removeAttachment}
-              useLibrary={useLibrary}
-              onToggleLibrary={setUseLibrary}
-              libraryAvailable={libraryAvailable}
+              webMode={webMode}
+              onWebModeChange={setWebMode}
+              webAvailable={!!models?.web_search}
+              webAutoAvailable={webAutoAvailable}
             />
           </Container>
         </Box>

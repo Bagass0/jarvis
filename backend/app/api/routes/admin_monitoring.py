@@ -1,14 +1,16 @@
-"""Monitoring (superAdmin) : tableau de bord, seuils, journal d'événements, requêtes LLM."""
+"""Monitoring (superAdmin) : mesures en direct, tableau de bord, journal d'événements, requêtes LLM."""
 
+from collections.abc import AsyncIterator
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import StreamingResponse
 
 from app.api.deps import DbSession, SuperAdminUser
-from app.models.monitoring import MonitoringThreshold
-from app.schemas.monitoring import DashboardOut, EventOut, RangeKey, RequestOut, ThresholdIn
+from app.api.sse import sse_event, sse_response
+from app.schemas.monitoring import DashboardOut, EventOut, RangeKey, RequestOut
 from app.services import monitoring_queries as queries
-from app.services.metrics_catalog import METRICS_BY_KEY
+from app.services.live_monitoring import hub
 
 router = APIRouter(prefix="/admin/monitoring", tags=["admin: monitoring"])
 
@@ -19,37 +21,20 @@ async def dashboard(db: DbSession, _: SuperAdminUser, range: RangeKey = "24h") -
     return await queries.dashboard(db, range)
 
 
-@router.put("/thresholds/{key}", status_code=status.HTTP_204_NO_CONTENT)
-async def set_threshold(key: str, payload: ThresholdIn, db: DbSession, _: SuperAdminUser) -> Response:
-    """Règle les seuils « Attention » / « Critique » d'une mesure (points de surveillance)."""
-    metric = METRICS_BY_KEY.get(key)
-    if metric is None or metric.direction is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Cette mesure n'a pas de seuils.")
-    w, c = payload.warning, payload.critical
-    if w is not None and c is not None:
-        if metric.direction == "above" and w >= c:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Le seuil critique doit être au-dessus du seuil d'attention.")
-        if metric.direction == "below" and w <= c:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Le seuil critique doit être en dessous du seuil d'attention.")
-    if metric.unit == "percent" and any(v is not None and not 0 <= v <= 100 for v in (w, c)):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Un pourcentage doit être entre 0 et 100.")
-    threshold = await db.get(MonitoringThreshold, key)
-    if threshold is None:
-        db.add(MonitoringThreshold(key=key, warning=w, critical=c))
-    else:
-        threshold.warning, threshold.critical = w, c
-    await db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+@router.get("/live")
+async def live(request: Request, _: SuperAdminUser) -> StreamingResponse:
+    """Mesures en direct (toutes les 2 s) : processeur, mémoire, GPU, réseau, modèles chargés.
 
+    Flux SSE : d'abord `history` (les 3 dernières minutes), puis un `reading` par mesure.
+    """
 
-@router.delete("/thresholds/{key}", status_code=status.HTTP_204_NO_CONTENT)
-async def reset_threshold(key: str, db: DbSession, _: SuperAdminUser) -> Response:
-    """Revient aux seuils par défaut."""
-    threshold = await db.get(MonitoringThreshold, key)
-    if threshold is not None:
-        await db.delete(threshold)
-        await db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    async def events() -> AsyncIterator[str]:
+        async for item in hub.stream():
+            if await request.is_disconnected():
+                break
+            yield ": maintien\n\n" if item is None else sse_event(item)
+
+    return sse_response(events())
 
 
 @router.get("/events", response_model=list[EventOut])

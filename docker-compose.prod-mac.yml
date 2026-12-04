@@ -4,7 +4,8 @@
 #  Les modèles tournent dans l'application Ollama du Mac, qui utilise le GPU (Metal).
 #  Pas d'Ollama dans Docker : sur Mac, il n'aurait que le processeur.
 #
-#  Utilisé automatiquement par « make prod » sur un Mac.
+#  Utilisé automatiquement par « make prod » sur un Mac, qui installe aussi l'agent de mesure
+#  du Mac (scripts/host_agent.py) pour le monitoring.
 # =====================================================================
 x-mac-env: &mac-env
   OLLAMA_BASE_URL: "" # pas de serveur « Ollama Docker »
@@ -19,6 +20,9 @@ services:
       - "host.docker.internal:host-gateway"
 
   worker:
-    environment: *mac-env
+    environment:
+      <<: *mac-env
+      # Agent de mesure du Mac (installé par make prod) : vrai GPU, mémoire et processeur du Mac
+      HOST_AGENT_URL: http://host.docker.internal:9101
     extra_hosts:
       - "host.docker.internal:host-gateway"

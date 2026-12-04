@@ -30,12 +30,14 @@ export interface ChatModel {
   capabilities: string[];
   context_length: number | null;
   installed: boolean | null; // téléchargé sur son serveur ? (null = serveur injoignable)
+  web_auto: boolean; // sait décider seul de chercher sur Internet (mode « Auto »)
 }
 
 export interface ModelsResponse {
   models: ChatModel[];
   default_strong_id: number | null;
   default_fast_id: number | null;
+  web_search: boolean; // bouton « Internet » disponible (SearXNG configuré)
 }
 
 export interface ModelParams {
@@ -159,6 +161,7 @@ export type ChatEvent =
   | { type: 'start'; model: { id: number; tag: string; display_name: string }; title: string }
   | { type: 'sources'; sources: Source[] }
   | { type: 'notice'; message: string }
+  | { type: 'status'; message: string } // étape avant le 1er mot (chargement, lecture…)
   | { type: 'thinking'; content: string }
   | { type: 'token'; content: string }
   | { type: 'done'; message_id: number }

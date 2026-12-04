@@ -1,8 +1,11 @@
 import AttachFileRoundedIcon from '@mui/icons-material/AttachFileRounded';
-import LibraryBooksRoundedIcon from '@mui/icons-material/LibraryBooksRounded';
+import PublicRoundedIcon from '@mui/icons-material/PublicRounded';
 import SendRoundedIcon from '@mui/icons-material/SendRounded';
 import StopRoundedIcon from '@mui/icons-material/StopRounded';
 import Chip from '@mui/material/Chip';
+import ListItemText from '@mui/material/ListItemText';
+import Menu from '@mui/material/Menu';
+import MenuItem from '@mui/material/MenuItem';
 import CircularProgress from '@mui/material/CircularProgress';
 import IconButton from '@mui/material/IconButton';
 import InputBase from '@mui/material/InputBase';
@@ -13,6 +16,7 @@ import Typography from '@mui/material/Typography';
 import { useRef, useState, type KeyboardEvent } from 'react';
 
 import { type DocumentInfo, isPending } from '../../api/knowledge';
+import type { WebMode } from '../../stores/chatPrefs';
 import { ACCEPTED_EXTENSIONS } from '../../utils/files';
 import { FileIcon } from '../library/DocumentStatusChip';
 import { ToneIcon } from '../monitoring/StatusBadge';
@@ -26,14 +30,32 @@ interface Props {
   uploading: number; // fichiers en cours d'envoi
   onAttach: (files: File[]) => void;
   onRemoveAttachment: (id: number) => void;
-  useLibrary: boolean;
-  onToggleLibrary: (value: boolean) => void;
-  libraryAvailable: boolean; // la base de connaissances contient des documents prêts
+  webMode: WebMode;
+  onWebModeChange: (value: WebMode) => void;
+  webAvailable: boolean; // recherche sur Internet configurée côté serveur
+  webAutoAvailable: boolean; // le modèle choisi sait décider seul de chercher
 }
+
+const WEB_MODES: { value: WebMode; label: string; detail: string }[] = [
+  { value: 'off', label: 'Désactivé', detail: 'Jarvis ne va jamais sur Internet.' },
+  {
+    value: 'auto',
+    label: 'Auto',
+    detail: 'Jarvis cherche seulement quand la question le demande (actualité, prix, horaires…).',
+  },
+  {
+    value: 'always',
+    label: 'Toujours',
+    detail: 'Jarvis cherche avant chaque réponse (quelques secondes de plus à chaque fois).',
+  },
+];
 
 export default function ChatInput(props: Props) {
   const { onSend, onStop, streaming, disabled, attachments, uploading } = props;
   const [value, setValue] = useState('');
+  const [webMenu, setWebMenu] = useState<HTMLElement | null>(null);
+  const autoUnavailable = props.webMode === 'auto' && !props.webAutoAvailable;
+  const webOn = props.webMode !== 'off' && !autoUnavailable;
   const fileInput = useRef<HTMLInputElement>(null);
   const reading = uploading > 0 || attachments.some(isPending);
   const blocked = disabled || reading;
@@ -81,7 +103,12 @@ export default function ChatInput(props: Props) {
             );
           })}
           {uploading > 0 && (
-            <Chip size="small" variant="outlined" icon={<CircularProgress size={14} />} label={`Envoi de ${uploading} fichier(s)…`} />
+            <Chip
+              size="small"
+              variant="outlined"
+              icon={<CircularProgress size={14} />}
+              label={`Envoi de ${uploading} fichier(s)…`}
+            />
           )}
         </Stack>
       )}
@@ -99,7 +126,11 @@ export default function ChatInput(props: Props) {
       >
         <Tooltip title="Joindre des fichiers (PDF, Word, PowerPoint, Excel, CSV…)">
           <span>
-            <IconButton onClick={() => fileInput.current?.click()} disabled={disabled} aria-label="Joindre des fichiers">
+            <IconButton
+              onClick={() => fileInput.current?.click()}
+              disabled={disabled}
+              aria-label="Joindre des fichiers"
+            >
               <AttachFileRoundedIcon />
             </IconButton>
           </span>
@@ -144,30 +175,71 @@ export default function ChatInput(props: Props) {
         )}
       </Paper>
 
-      <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', gap: 1, mt: 0.75, flexWrap: 'wrap' }}>
-        {props.libraryAvailable ? (
-          <Tooltip
-            title={
-              props.useLibrary
-                ? 'Jarvis cherche dans la base de connaissances avant de répondre et cite ses sources. Clique pour désactiver (réponse plus rapide).'
-                : 'Jarvis répond sans consulter la base de connaissances. Clique pour activer.'
-            }
-          >
-            <Chip
-              size="small"
-              icon={<LibraryBooksRoundedIcon />}
-              label="Utiliser la base de connaissances"
-              color={props.useLibrary ? 'primary' : 'default'}
-              variant={props.useLibrary ? 'filled' : 'outlined'}
-              onClick={() => props.onToggleLibrary(!props.useLibrary)}
-              aria-pressed={props.useLibrary}
-            />
-          </Tooltip>
-        ) : (
-          <span />
-        )}
+      <Stack
+        direction="row"
+        sx={{
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 1,
+          mt: 0.75,
+          flexWrap: 'wrap',
+        }}
+      >
+        <Stack direction="row" sx={{ gap: 0.75, flexWrap: 'wrap' }}>
+          {props.webAvailable && (
+            <>
+              <Tooltip
+                title={
+                  autoUnavailable
+                    ? 'Ce modèle ne sait pas décider seul de chercher : choisis « Fort » ou un modèle plus gros, ou « Toujours ».'
+                    : WEB_MODES.find((m) => m.value === props.webMode)?.detail
+                }
+              >
+                <Chip
+                  size="small"
+                  icon={<PublicRoundedIcon />}
+                  label={`Internet : ${WEB_MODES.find((m) => m.value === props.webMode)?.label}${autoUnavailable ? ' (indisponible)' : ''}`}
+                  color={webOn ? 'primary' : 'default'}
+                  variant={webOn ? 'filled' : 'outlined'}
+                  onClick={(e) => setWebMenu(e.currentTarget)}
+                  aria-haspopup="menu"
+                />
+              </Tooltip>
+              <Menu
+                anchorEl={webMenu}
+                open={!!webMenu}
+                onClose={() => setWebMenu(null)}
+                anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
+                transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+              >
+                {WEB_MODES.map((mode) => (
+                  <MenuItem
+                    key={mode.value}
+                    selected={mode.value === props.webMode}
+                    disabled={mode.value === 'auto' && !props.webAutoAvailable}
+                    onClick={() => {
+                      props.onWebModeChange(mode.value);
+                      setWebMenu(null);
+                    }}
+                    sx={{ maxWidth: 380, whiteSpace: 'normal' }}
+                  >
+                    <ListItemText
+                      primary={mode.label}
+                      secondary={
+                        mode.value === 'auto' && !props.webAutoAvailable
+                          ? 'Indisponible avec ce modèle : il faut un modèle plus gros (ex. : « Fort »).'
+                          : mode.detail
+                      }
+                    />
+                  </MenuItem>
+                ))}
+              </Menu>
+            </>
+          )}
+        </Stack>
         <Typography variant="caption" color="text.disabled" sx={{ display: { xs: 'none', sm: 'block' } }}>
-          Entrée pour envoyer · Maj + Entrée pour aller à la ligne · Tout reste sur ta machine
+          Entrée pour envoyer · Maj + Entrée pour aller à la ligne ·{' '}
+          {webOn && props.webAvailable ? 'Seule la recherche sort sur Internet' : 'Tout reste sur ta machine'}
         </Typography>
       </Stack>
     </>

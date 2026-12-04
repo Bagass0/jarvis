@@ -6,7 +6,7 @@ Fonctions pures (sans base de données) : faciles à tester et à faire évoluer
 from collections.abc import Iterable, Mapping
 
 from app.schemas.monitoring import FindingOut, MetricOut, ModelFitOut, VerdictOut
-from app.services.metrics_catalog import Status, Thresholds
+from app.services.metrics_catalog import METRICS_BY_KEY, MetricDef, Status
 
 _ORDER: dict[Status, int] = {"unknown": 0, "ok": 1, "warning": 2, "critical": 3}
 
@@ -23,7 +23,7 @@ def model_fit(
     gpu_share: float | None,
     provider_has_gpu: bool | None,
     tokens_per_second: float | None,
-    speed: Thresholds,
+    speed: MetricDef = METRICS_BY_KEY["speed"],
 ) -> tuple[Status, str, list[str]]:
     """Verdict pour un modèle : (statut, libellé, raisons)."""
     levels: list[Status] = []
@@ -88,20 +88,24 @@ def compute_verdict(
         m = metrics.get(key)
         return m if m is not None and m.available else None
 
-    if (m := metric("memory")) and m.within_pct is not None and m.within_pct < 90:
+    # Mémoire : la pression mémoire de macOS quand elle est mesurée, sinon la mémoire utilisée
+    if (m := metric("memory_pressure") or metric("memory")) and m.warning is not None and (
+        m.within_pct is not None and m.within_pct < 90
+    ):
         findings.append(FindingOut(
             level="critical" if (m.extreme or 0) >= (m.critical or 101) else "warning",
             title="Mémoire souvent saturée",
-            detail=f"Au-dessus de {m.warning:g} % pendant {100 - m.within_pct:.0f} % du temps "
-            f"(maximum {_pct(m.extreme)}).",
+            detail=f"{m.label} au-dessus de {m.warning:g} % pendant {100 - m.within_pct:.0f} % du "
+            f"temps (maximum {_pct(m.extreme)}).",
             advice="Ajouter de la RAM, ou utiliser des modèles plus petits / un contexte plus court.",
         ))
-    if (m := metric("swap")) and m.average is not None and m.warning is not None and m.average >= m.warning:
+    if (m := metric("swap_activity")) and m.within_pct is not None and m.within_pct < 95:
         findings.append(FindingOut(
-            level=m.status if m.status in ("warning", "critical") else "warning",
-            title="La machine utilise le swap",
-            detail=f"En moyenne {_pct(m.average)} du swap est occupé : la mémoire vive ne suffit pas.",
-            advice="Ajouter de la RAM.",
+            level="critical" if m.within_pct < 80 else "warning",
+            title="La machine écrit sur le swap",
+            detail=f"De la mémoire part sur le disque pendant {100 - m.within_pct:.0f} % du temps : "
+            "la mémoire vive ne suffit pas, tout ralentit.",
+            advice="Ajouter de la RAM, réduire la mémoire réservée à Docker, ou un modèle plus petit.",
         ))
     if (m := metric("cpu")) and m.within_pct is not None and m.within_pct < 80:
         findings.append(FindingOut(
@@ -116,15 +120,6 @@ def compute_verdict(
             title="Disque presque plein",
             detail=f"{_pct(m.value)} utilisés : les prochains téléchargements de modèles pourraient échouer.",
             advice="Supprimer les modèles inutilisés (Administration › Modèles) ou agrandir le disque.",
-        ))
-    if (m := metric("gpu_memory")) and (
-        (m.within_pct is not None and m.within_pct < 90) or m.status in ("warning", "critical")
-    ):
-        findings.append(FindingOut(
-            level=m.status if m.status in ("warning", "critical") else "warning",
-            title="Mémoire GPU saturée",
-            detail=f"Maximum {_pct(m.extreme)} sur la période.",
-            advice="Un GPU avec plus de mémoire, ou des modèles plus petits.",
         ))
     if (m := metric("gpu_temp")) and m.extreme is not None and m.warning is not None and m.extreme >= m.warning:
         findings.append(FindingOut(
@@ -183,8 +178,8 @@ def compute_verdict(
     if is_docker_desktop:
         notes.append(
             "Sur Mac, la « machine » mesurée est la machine virtuelle de Docker : la RAM et le GPU du "
-            "Mac lui-même ne sont pas visibles. Les verdicts par modèle s'appuient sur Ollama et "
-            "restent fiables."
+            "Mac lui-même ne sont pas visibles sans l'agent de mesure du Mac (make host-agent). Les "
+            "verdicts par modèle s'appuient sur Ollama et restent fiables."
         )
     if data_hours < 1:
         notes.append("Moins d'une heure de relevés : verdict provisoire, à confirmer avec l'usage.")

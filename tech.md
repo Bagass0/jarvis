@@ -102,6 +102,8 @@ jarvis/
 ├── docker-compose.prod-nvidia.yml  # complément prod Linux + GPU NVIDIA
 ├── .env.example               # surcharges dev, facultatives (→ .env)
 ├── .env.prod.example          # modèle de config prod  (→ .env.prod)
+├── scripts/host_agent.py      # Mac : agent de mesure (GPU, mémoire) pour le monitoring (make host-agent)
+├── searxng/settings.yml       # moteur de recherche du bouton « Internet » (SearXNG)
 │
 ├── backend/
 │   ├── Dockerfile             # cibles "dev" et "prod" (multi-stage)
@@ -172,6 +174,7 @@ sur `/api/docs`.
 | POST | `/auth/login` | public | Connexion (formulaire OAuth2 : `username` = email) → JWT |
 | GET | `/auth/me` | connecté | Profil courant |
 | GET | `/models` | connecté | Modèles de chat activés + ids « Fort » et « Rapide » |
+| POST | `/models/{id}/load` | connecté | Précharge le modèle choisi (et celui d'embeddings) avec les options du chat : 202, sans attendre |
 | GET / POST | `/conversations` | connecté | Lister / créer ses conversations |
 | GET / PATCH / DELETE | `/conversations/{id}` | propriétaire | Détail avec messages / renommer / supprimer |
 | POST | `/conversations/{id}/messages` | propriétaire | **Envoie un message, réponse en streaming SSE** |
@@ -187,8 +190,8 @@ sur `/api/docs`.
 | GET | `/admin/providers/{id}/installed` | superAdmin | Modèles présents sur le serveur |
 | GET | `/admin/downloads` | superAdmin | Téléchargements en cours / récents, avec progression |
 | POST | `/admin/downloads/{id}/cancel` | superAdmin | Annule un téléchargement |
+| GET | `/admin/monitoring/live` | superAdmin | Flux SSE des mesures en direct (toutes les 2 s) : `history` (3 dernières minutes) puis un `reading` par mesure |
 | GET | `/admin/monitoring/dashboard?range=` | superAdmin | Tableau de bord complet : santé, mesures et courbes, serveurs, modèles, verdict (`15m`, `24h`, `7d`, `30d`, `90d`) |
-| PUT / DELETE | `/admin/monitoring/thresholds/{clé}` | superAdmin | Régler / rétablir les seuils d'une mesure |
 | GET | `/admin/monitoring/events` | superAdmin | Journal d'événements (`level`, `limit`, `before_id`) |
 | GET | `/admin/monitoring/requests` | superAdmin | Dernières requêtes au LLM et leurs mesures |
 | GET / POST | `/library/documents` | connecté | Documents de la base / ajout de fichiers et dossiers (multipart : `files`, `paths`, `modified`, `folder`) |
@@ -419,9 +422,11 @@ jobs                    ← file des tâches de fond (worker)
 ├─ status (queued|running|done|error|cancelled), progress (jsonb), error
 └─ created_at, started_at, finished_at
 
-monitoring_system_samples    ← relevé machine + base toutes les 10 s
-├─ cpu_percent, mem_*, swap_*, disk_*, net_rx/tx_bytes_per_s, gpu_* (NVIDIA), db_latency_ms
-└─ jobs_queued, jobs_running, created_at
+monitoring_system_samples    ← relevé machine + base toutes les 10 s (moyenne des mesures en direct)
+├─ cpu_percent, mem_*, swap_*, disk_*, net_rx/tx_bytes_per_s, gpu_* (NVIDIA ou Mac), db_latency_ms
+├─ machine_label, cpu_count : renseignés quand la mesure vient de l'agent du Mac
+├─ swap_out_bytes_per_s (écriture du swap), memory_pressure_percent (Mac)
+└─ created_at
 monitoring_provider_samples  ← relevé de chaque serveur Ollama actif (provider_id, cascade)
 └─ online, latency_ms, loaded_models (jsonb), ram_bytes, vram_bytes, created_at
 monitoring_llm_requests      ← une ligne par réponse générée
@@ -429,7 +434,6 @@ monitoring_llm_requests      ← une ligne par réponse générée
 └─ status (ok|error|cancelled), prompt/completion_tokens, ttft_ms, duration_ms,
    tokens_per_second, load_ms, error, created_at
 monitoring_events            ← journal (level info|warning|error, source, message)
-monitoring_thresholds        ← seuils réglés par un superAdmin (key, warning, critical)
 
 sync_sources                 ← NAS synchronisés (partages SMB)
 ├─ name (unique, dossier racine dans la base), host, port, share, username, domain
@@ -630,6 +634,12 @@ Toutes les variables sont lues par [core/config.py](backend/app/core/config.py).
 | `DOCUMENTS_DIR` | `/data/documents` | Fichiers de la base de connaissances et des pièces jointes (volume `documents_data`) |
 | `MAX_UPLOAD_MB` | `100` | Taille maximale d'un fichier envoyé |
 | `HOST_PROC_PATH` | `/host/proc` (worker) | `/proc` de la machine monté en lecture seule : débit réseau de la machine |
+| `HOST_AGENT_URL` | dev et prod Mac : `http://host.docker.internal:9101` · Linux : vide | Agent de mesure du Mac (`make host-agent`) : GPU, mémoire et processeur du Mac lui-même |
+| `MONITORING_LIVE_SECONDS` | `2` | Fréquence des mesures en direct (diffusées à la page, moyennées pour l'historique) |
+| `SEARXNG_URL` | `http://searxng:8080` | Moteur de recherche du bouton « Internet ». Vide = fonction désactivée (bouton masqué) |
+| `SEARXNG_CONTACT_URL` | vide | Contact exigé par Wikimedia : active Wikipédia/Wikidata dans SearXNG |
+| `EXPORT_BRAND` | `Jarvis` | Nom en en-tête des exports PDF / Word (ex. : l'agence) |
+| `EXPORT_COLOR` | `#2563eb` | Couleur des titres, tableaux et liens des exports (`#RRGGBB`) |
 | `VITE_USE_POLLING` | `true` (Docker) | Vite scrute les fichiers : rechargement fiable du code dans Docker sur Mac |
 
 > Le superAdmin n'est créé qu'**une fois** : ensuite, il se gère depuis l'interface. Les adresses
@@ -756,7 +766,28 @@ comme la base. Le tout est inséré comme message système juste avant la questi
 illisible, modèle d'embeddings absent…) sont envoyés au navigateur (`notice`) sans bloquer la réponse.
 
 Coût : ces passages allongent le prompt (2 000 à 4 000 tokens), donc le délai avant le premier mot,
-visible dans le monitoring. L'interrupteur « Utiliser la base de connaissances » permet de s'en passer.
+visible dans le monitoring.
+
+**Filtre de pertinence** (pas de bouton côté chat, la base est toujours interrogée) : les passages de
+la base ne sont gardés que si le meilleur d'entre eux atteint une similarité de **0,5**
+(`LIBRARY_RELEVANCE`, `relevant_hits()`) ; les pièces jointes, elles, sont toujours gardées. Mesures
+sur la base actuelle : questions liées aux documents 0,56 à 0,69 ; questions sans rapport 0,37 à 0,49
+(écartées). Limite : une question sans rapport qui partage des mots avec les documents (« reformule ce
+devis », « traduis : merci pour votre accueil ») atteint 0,55 à 0,66 et reçoit quand même des passages.
+
+**Historique de la conversation** (`recent_history`) : seuls les derniers messages tenant dans ~25 %
+de `num_ctx` sont renvoyés au modèle (le dernier échange est toujours gardé). Sans cette limite, une
+longue conversation faisait relire 8 000 tokens à chaque question (~1 min sur un M2).
+
+**Délai avant le premier mot** : le modèle reste chargé (`keep_alive`) ; le délai vient surtout de la
+**lecture du prompt** (≈ 150–250 tokens/s sur un M2). Pour l'éviter au maximum :
+
+- le chat appelle `POST /models/{id}/load` dès qu'un modèle est choisi : il est chargé avec les
+  **mêmes options** que le chat (`num_ctx`…), sinon Ollama le rechargerait au premier message ;
+  le modèle d'embeddings est préchargé en même temps (recherche dans la base) ;
+- pendant l'attente, des événements `status` disent ce qui se passe vraiment (« Recherche dans les
+  documents… », « Lecture des documents… », ou « Chargement du modèle en mémoire… » s'il n'est pas
+  chargé).
 
 ### 12.5 Stockage et droits
 
@@ -807,7 +838,78 @@ planificateur (worker, chaque minute) ── source à échéance ? ──► jo
 - Annulation / arrêt du worker : la tâche est reprise au redémarrage ; un passage interrompu ne
   laisse que des documents complets (chaque fichier est enregistré dans sa propre transaction).
 
-### 12.7 Évolutions prévues
+### 12.7 Recherche sur Internet
+
+[services/web_search.py](backend/app/services/web_search.py), bouton « Internet » du chat :
+`web: off | auto | always` dans `POST /conversations/{id}/messages`. `GET /models` donne
+`web_search` (fonction configurée) et, pour chaque modèle, `web_auto` (mode Auto possible).
+
+**Toujours** : la recherche part avant la réponse, en parallèle de celle dans les documents.
+
+**Auto** : le modèle reçoit un outil `web_search` (« tools » d'Ollama) et décide lui-même :
+
+```
+1er appel (outil proposé) ──► pas d'appel d'outil : c'est la réponse (aucun surcoût)
+            │
+            └─► web_search(query) ──► recherche + lecture (ci-dessous) ──► message « tool »
+                                       2e appel : le modèle reprend avec les pages (cache d'Ollama :
+                                       seul le nouveau texte est lu)   … au plus 2 recherches
+```
+
+- Réservé aux modèles « tools » d'au moins 7 milliards de paramètres (`can_decide`, taille lue
+  dans le tag) : les plus petits cherchent pour rien ou oublient de chercher.
+- La date du jour est donnée au modèle (message système) : « actuel », « cette année »…
+- Mesuré sur un Mac mini M2 avec Qwen 3.5 9B : « reformule ce message » → pas de recherche ;
+  « prochains salons de l'événementiel à Paris en 2027 » → recherche décidée en 6 s de réflexion,
+  pages lues en 4 s.
+
+La recherche et la lecture des pages :
+
+```
+question ──► SearXNG (conteneur, JSON) ──► 8 résultats
+              lancé en parallèle de la recherche dans les documents
+                 │
+                 ▼
+          4 premières pages téléchargées en parallèle (6 s max chacune, 2 Mo max)
+          texte utile extrait par trafilatura (sans menus ni publicités)
+                 │
+                 ▼
+          passages de ~1 200 caractères, classés par le sens (modèle d'embeddings de la base)
+          → au plus 3 pages, 2 passages par page, ~25 % de num_ctx
+                 │
+                 ▼
+          [n] Internet · titre · site  (sources « kind: web », cliquables dans le chat)
+```
+
+- **Sans modèle d'embeddings** ou si une page est illisible : ordre des pages, ou résumé du moteur.
+- **Question de suite courte** (« et à Bordeaux ? ») : la question précédente est ajoutée à la
+  recherche, comme pour la base de connaissances.
+- **Budget** : avec Internet, les passages de la base passent de 35 % à 20 % de `num_ctx`.
+- **Sécurité** :
+  - les pages ne sont lues que sur des adresses **publiques**, vérifiées à chaque requête, y compris
+    après une redirection (`_public_only`) : jamais la base, Ollama, le NAS ou le réseau local ;
+  - les pages sont présentées au modèle comme des **informations, pas des consignes** (protection
+    contre les instructions cachées dans une page) ;
+  - SearXNG n'a **aucun port ouvert** : seul le backend l'interroge.
+- **Confidentialité** : seule la recherche sort (mots-clés de la question). Les documents et les
+  conversations ne quittent pas la machine.
+
+### 12.8 Export des réponses (PDF / Word)
+
+`GET /api/conversations/{id}/messages/{message_id}/export?format=pdf|docx` (réponses de Jarvis
+seulement, conversation de l'utilisateur), service `app/services/export.py` :
+
+- le Markdown de la réponse (+ la liste des sources, avec feuille et lignes) est analysé une fois
+  par **markdown-it** (HTML brut désactivé : le texte du modèle ne peut pas injecter de balises) ;
+- **PDF** : HTML + CSS mis en page par **WeasyPrint** (A4, en-tête nom + date, « page / total »).
+  Aucun protocole autorisé pour les ressources : une image du Markdown n'est jamais téléchargée.
+  L'image Docker ajoute Pango et les polices Liberation, DejaVu et Noto Color Emoji (emojis du modèle) ;
+- **Word** : python-docx construit le document à partir des mêmes éléments (titres, listes,
+  tableaux avec en-tête coloré, code, citations, liens cliquables). Les listes numérotées sont
+  écrites en clair pour ne pas continuer d'une liste à l'autre ;
+- la mise en page tourne dans un thread (`asyncio.to_thread`) : elle ne bloque pas les autres requêtes.
+
+### 12.9 Évolutions prévues
 
 - **OCR** des documents scannés.
 - **Dossiers réservés** (finances, RH) visibles des seuls admins.
@@ -842,7 +944,7 @@ cd frontend && npm run build          # types TypeScript + build de production
 
 ## 14. Monitoring
 
-Page **Administration › Monitoring**, réservée aux superAdmins (route protégée côté interface
+Onglet **Monitoring** (en haut, à côté d’Administration), réservée aux superAdmins (route protégée côté interface
 **et** côté API). Elle répond à trois questions : *tout va-t-il bien ?*, *la machine suffit-elle ?*,
 *chaque modèle est-il adapté à sa machine ?*
 
@@ -850,7 +952,8 @@ Page **Administration › Monitoring**, réservée aux superAdmins (route proté
 
 | Donnée | Collectée par | Quand | Table |
 |---|---|---|---|
-| Processeur, mémoire, swap, disque, réseau, GPU NVIDIA, temps de réponse de la base, file de tâches | worker (`Monitor`) | toutes les 10 s | `monitoring_system_samples` |
+| Processeur, mémoire, swap, disque, réseau, GPU (NVIDIA ou Mac) : mesure en direct | worker (`Monitor.live_tick`) | toutes les 2 s | aucune : `NOTIFY monitoring_live` |
+| Les mêmes (moyenne des mesures en direct), temps de réponse de la base, file de tâches | worker (`Monitor.tick`) | toutes les 10 s | `monitoring_system_samples` |
 | Chaque serveur Ollama actif : joignable, temps de réponse, modèles chargés (taille, part en VRAM via `/api/ps`) | worker | toutes les 10 s | `monitoring_provider_samples` |
 | Chaque réponse générée : statut, tokens, délai avant le 1er mot, durée, vitesse, chargement | API (route du chat) | fin de génération | `monitoring_llm_requests` |
 | Événements | worker, API, seed | au fil de l'eau | `monitoring_events` |
@@ -862,44 +965,88 @@ Page **Administration › Monitoring**, réservée aux superAdmins (route proté
   machine, via son `/proc` monté en lecture seule (`HOST_PROC_PATH`), en ignorant les interfaces
   internes de Docker.
 - **GPU NVIDIA** (production Linux) : NVML (`nvidia-ml-py`), avec le GPU réservé au worker dans
-  `docker-compose.prod-nvidia.yml`. Sans GPU NVIDIA (Mac), ces cartes ne s'affichent pas : le GPU
-  du Mac est suivi via Ollama (section GPU).
+  `docker-compose.prod-nvidia.yml`.
+- **Mac : agent de mesure** ([scripts/host_agent.py](scripts/host_agent.py)). Depuis Docker, le Mac
+  est invisible (VM). L'agent tourne sur le Mac (LaunchAgent installé par `make host-agent`, appelé
+  par `make dev` / `make prod`), en Python standard (`/usr/bin/python3`, 3.9+), sans droits
+  administrateur, sur `127.0.0.1:9101`. Il lit :
+  - GPU : `ioreg -c IOAccelerator` (`Device Utilization %`, `In use system memory`) ;
+  - mémoire : `vm_stat` (anonyme − purgeable + câblée + compressée, comme le Moniteur d'activité) ;
+  - swap : `sysctl vm.swapusage` ; disque : volume `/System/Volumes/Data` ;
+  - processeur : `top -l 0 -s 1` en continu ; réseau : `netstat -ibn` (interfaces `en*`).
+
+  Le script est copié dans `~/Library/Application Support/Jarvis/` : lancé depuis `~/Documents`,
+  macOS demanderait une autorisation d'accès au dossier. Le worker l'interroge (`HOST_AGENT_URL`) ;
+  s'il ne répond pas, il revient aux chiffres de la VM et l'écrit au journal (une fois, puis au
+  retour). La température du GPU d'un Mac n'est pas lisible sans droits administrateur.
 - **GPU vu par Ollama** (tout GPU, y compris celui d'un Mac) : section « GPU » du tableau de bord,
   par serveur ayant fait tourner un modèle sur GPU dans les 7 derniers jours :
   - *Mémoire GPU utilisée* = somme des `size_vram` des modèles chargés (`/api/ps`), à chaque relevé ;
   - *Activité du GPU* (estimée) = somme des durées de génération d'un intervalle ÷ durée de
     l'intervalle (plafonnée à 100 %). Au-delà de 70 % en continu, les demandes attendent leur tour.
     Ce n'est pas le taux matériel (non exposé par Ollama), mais un bon indicateur de saturation.
-- **Sur Mac** (Docker Desktop, choix « 100 % Docker ») : la machine mesurée est la VM Docker
-  (`platform.release()` contient `linuxkit`, et l'interface le signale). La RAM et le GPU du Mac ne
-  sont pas visibles ; l'adéquation des modèles s'appuie sur Ollama (`size_vram` / `size`).
-- La boucle tourne dans le worker, **en parallèle** des téléchargements (`asyncio.gather`), à
-  rythme constant (la durée du relevé est déduite de l'attente).
+- **Sur Mac sans agent** : la machine mesurée est la VM Docker (`platform.release()` contient
+  `linuxkit`, et l'interface le signale). L'adéquation des modèles s'appuie sur Ollama
+  (`size_vram` / `size`) et reste fiable.
+- Quand le GPU est mesuré directement, l'*activité estimée* n'est plus affichée ni utilisée dans la
+  santé et le verdict.
+- Deux boucles dans le worker, **en parallèle** des téléchargements (`asyncio.gather`), à rythme
+  constant : `live_tick` (2 s) et `tick` (10 s, qui moyenne la charge mesurée en direct :
+  processeur, GPU, réseau ; dernière valeur pour la mémoire et le disque).
+
+#### Temps réel
+
+```
+worker (2 s) ──NOTIFY monitoring_live──► Postgres ──LISTEN──► API (LiveHub) ──SSE──► page Monitoring
+```
+
+- [services/live_monitoring.py](backend/app/services/live_monitoring.py) : chaque processus de
+  l'API ouvre **une** connexion `asyncpg` en écoute (à la première page ouverte) et redistribue
+  à toutes les pages. Il garde les 90 dernières mesures (3 min) : une page qui s'ouvre a tout de
+  suite une courbe. Un commentaire SSE toutes les 15 s garde la connexion ouverte (nginx).
+- Pas de nouveau service (Redis…) : Postgres sert de bus, la charge est négligeable.
+- Côté interface, `LivePanel` se reconnecte seul (3 s) et signale « En attente des mesures »
+  si plus rien n'arrive (worker arrêté).
 
 ### 14.2 Catalogue des mesures et points de surveillance
 
 [services/metrics_catalog.py](backend/app/services/metrics_catalog.py) décrit chaque mesure :
 section, libellé, unité, description, **sens du danger** (`above` : trop haut = mauvais ; `below` :
-trop bas = mauvais, ex. la vitesse) et seuils par défaut *Attention* / *Critique*.
+trop bas = mauvais, ex. la vitesse) et seuils **fixes** *Attention* / *Critique* (non modifiables :
+ils suivent les recommandations courantes et évitent les réglages hasardeux).
 
 | Mesure | Attention | Critique |
 |---|---|---|
-| Processeur, mémoire, disque | 80 % | 95 % / 90 % / 90 % |
-| Swap | 20 % | 50 % |
-| GPU : utilisation / mémoire / température | 90 % / 85 % / 80 °C | 98 % / 95 % / 88 °C |
+| Processeur, mémoire (hors Mac), disque | 85 % | 95 % |
+| Pression mémoire (Mac) | 80 % | 90 % |
+| Écriture du swap | 1 Mo/s | 10 Mo/s |
+| Swap occupé, mémoire du GPU | information | — |
+| GPU : utilisation (moyenne 5 min) / température | 90 % / 83 °C | 98 % / 90 °C |
 | Activité du GPU (estimée, vue par Ollama) | 70 % | 90 % |
-| Délai avant le 1er mot | 5 s | 15 s |
+| Délai avant le 1er mot | 10 s | 30 s |
 | Vitesse de génération (trop bas) | 10 tok/s | 5 tok/s |
 | Taux d'erreur | 5 % | 20 % |
 | Base de données / Ollama | 100 ms / 200 ms | 500 ms / 1 s |
 
-Un superAdmin règle les seuils dans **Détails** (table `monitoring_thresholds`). Ils servent :
+Pourquoi ces choix :
+
+- **Mac (mémoire unifiée)** : macOS remplit volontairement la mémoire (cache, compression). Le
+  pourcentage utilisé n'est donc qu'une information ; c'est la **pression mémoire** (`100 −
+  kern.memorystatus_level`) qui est jugée (`thresholds_for(host_measured)`).
+- **Swap** : du swap occupé est souvent un reste d'anciens pics, sans gravité. Ce qui ralentit,
+  c'est d'**écrire** dans le swap en ce moment : c'est ce débit qui est jugé.
+- **Mémoire utilisée par le GPU** sur Mac : c'est de la RAM partagée, déjà jugée par la pression mémoire.
+
+Les seuils servent :
 
 - au **statut** de chaque carte (Opérationnel / Attention / Critique) ;
 - à la **part du temps dans les seuils**, calculée sur les relevés bruts (ou sur les requêtes pour
   les mesures d'IA) ;
 - aux **alertes du journal** pour les ressources de la machine, avec confirmation : il faut 3
   relevés de suite au même niveau (30 s) pour déclencher ou lever une alerte (`AlertTracker`).
+- **Utilisation du GPU** : ~100 % pendant chaque réponse, ce qui est normal. `MetricDef.sustain`
+  (5 min) : son statut porte sur la moyenne des 5 dernières minutes, et son alerte demande 5 min de
+  dépassement continu. Dans le bloc « En direct », elle n'est pas colorée.
 
 ### 14.3 Adéquation des modèles et verdict
 
@@ -933,7 +1080,7 @@ apparaissent dans ses pastilles, mais ne le font passer au plus qu'en « Attenti
 - `GET /admin/monitoring/dashboard?range=` calcule tout en quelques requêtes : **une** pour toutes
   les courbes « machine », **une** pour tous leurs résumés (moyenne, min, max, part dans les
   seuils), et de même pour l'IA et les serveurs. Les intervalles viennent de `date_bin()` :
-  10 s (temps réel, 15 min), 10 min (24 h), 1 h (7 j), 4 h (30 j), 12 h (90 j). L'API renvoie
+  10 s (15 min), 10 min (24 h), 1 h (7 j), 4 h (30 j), 12 h (90 j). L'API renvoie
   **tous** les intervalles, `null` sans relevé : un arrêt de Jarvis apparaît comme un **trou**.
 - Graphiques (`@mui/x-charts`, composant `ThresholdChart`) conformes aux règles de visualisation
   du projet :
@@ -942,7 +1089,7 @@ apparaissent dans ses pastilles, mais ne le font passer au plus qu'en « Attenti
   - trait de 2 px et voile léger sous la courbe ;
   - un seul axe vertical ;
   - infobulle au survol, et vue tableau dans « Détails ».
-- Rafraîchissement : 10 s en temps réel, 30 s sinon. Changer de période garde l'affichage
+- Rafraîchissement de l'historique : 10 s sur 15 min, 30 s sinon (le direct est poussé, voir plus haut). Changer de période garde l'affichage
   précédent, estompé, jusqu'à l'arrivée des nouvelles données.
 
 ### 14.5 Conservation

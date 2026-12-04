@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from urllib.parse import urlparse
 
 from app.core.config import get_settings
-from app.llm.provider import ProviderError
+from app.llm.provider import LoadedModel, ProviderError, ProviderHealth
 from app.llm.registry import get_llm_provider
 from app.models.conversation import Conversation
 from app.models.job import Job
@@ -135,3 +135,16 @@ async def activate_provider(db: AsyncSession, target: Provider) -> int:
     target.is_active = True
     await db.commit()
     return moved
+
+
+async def probe(provider: Provider) -> tuple[ProviderHealth, list[LoadedModel]]:
+    """État d'un serveur : joignable (temps de réponse) et modèles chargés en mémoire."""
+    client = get_llm_provider(provider)
+    health = await client.health()
+    loaded: list[LoadedModel] = []
+    if health.online:
+        try:
+            loaded = await client.running_models()
+        except ProviderError:
+            pass
+    return health, loaded

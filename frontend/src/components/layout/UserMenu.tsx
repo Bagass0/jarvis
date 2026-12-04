@@ -2,6 +2,7 @@ import AdminPanelSettingsRoundedIcon from '@mui/icons-material/AdminPanelSetting
 import ChatRoundedIcon from '@mui/icons-material/ChatRounded';
 import LibraryBooksRoundedIcon from '@mui/icons-material/LibraryBooksRounded';
 import LogoutRoundedIcon from '@mui/icons-material/LogoutRounded';
+import MonitorHeartRoundedIcon from '@mui/icons-material/MonitorHeartRounded';
 import Avatar from '@mui/material/Avatar';
 import Divider from '@mui/material/Divider';
 import IconButton from '@mui/material/IconButton';
@@ -66,6 +67,14 @@ export default function UserMenu() {
           </ListItemIcon>
           Base de connaissances
         </MenuItem>
+        {hasRole(user, 'superadmin') && (
+          <MenuItem onClick={() => go('/monitoring')} sx={{ display: { sm: 'none' } }}>
+            <ListItemIcon>
+              <MonitorHeartRoundedIcon fontSize="small" />
+            </ListItemIcon>
+            Monitoring
+          </MenuItem>
+        )}
         {hasRole(user, 'admin') && (
           <MenuItem onClick={() => go('/admin')} sx={{ display: { sm: 'none' } }}>
             <ListItemIcon>

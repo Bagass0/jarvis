@@ -3,15 +3,17 @@
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile, status
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession
+from app.core.config import get_settings
 from app.api.sse import sse_event, sse_response
 from app.db.session import SessionLocal
 from app.llm.provider import ChatChunk, ProviderError
@@ -43,7 +45,7 @@ from app.services.llm_service import (
 from app.api.routes.library import report_out
 from app.schemas.knowledge import DocumentOut, UploadResultOut
 from app.schemas.llm import ModelParams
-from app.services import knowledge
+from app.services import export, knowledge, web_search
 from app.services.monitoring import record_llm_request
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
@@ -55,6 +57,28 @@ async def _get_owned(db: DbSession, conversation_id: int, user: User) -> Convers
     if conversation is None or conversation.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation introuvable.")
     return conversation
+
+
+HISTORY_SHARE = 0.25  # part du contexte du modèle laissée à l'historique de la conversation
+
+
+def recent_history(history: Sequence[Message], num_ctx: int) -> Sequence[Message]:
+    """Derniers messages de la conversation qui tiennent dans le budget de l'historique.
+
+    Le modèle relit tout le prompt avant le premier mot : un historique sans limite ralentit
+    chaque réponse (les longues réponses précédentes surtout). Le dernier échange est toujours gardé.
+    """
+    budget = int(num_ctx * HISTORY_SHARE * knowledge.CHARS_PER_TOKEN)
+    start = max(0, len(history) - 2)
+    used = sum(len(m.content) for m in history[start:])
+    while start > 0 and used + len(history[start - 1].content) <= budget:
+        start -= 1
+        used += len(history[start].content)
+    return history[start:]
+
+
+def today_fr() -> str:
+    return export.french_date(datetime.now(UTC).date())
 
 
 def _make_title(content: str) -> str:
@@ -101,6 +125,33 @@ async def get_conversation(conversation_id: int, db: DbSession, user: CurrentUse
     return ConversationDetail(
         **ConversationOut.model_validate(conversation).model_dump(),
         messages=[MessageOut.model_validate(m) for m in messages.all()],
+    )
+
+
+@router.get("/{conversation_id}/messages/{message_id}/export")
+async def export_message(
+    conversation_id: int, message_id: int, format: export.ExportFormat, db: DbSession, user: CurrentUser
+) -> Response:
+    """Une réponse de Jarvis en PDF ou en Word, aux couleurs de l'agence."""
+    conversation = await _get_owned(db, conversation_id, user)
+    message = await db.get(Message, message_id)
+    if message is None or message.conversation_id != conversation.id or message.role != MessageRole.ASSISTANT:
+        raise HTTPException(status_code=404, detail="Réponse introuvable")
+    settings = get_settings()
+    doc = export.ExportDoc(
+        title=conversation.title,
+        content=message.content,
+        brand=settings.export_brand,
+        color=settings.export_color,
+        day=message.created_at.date(),
+        sources=message.sources or [],
+    )
+    data = await asyncio.to_thread(export.render, doc, format)  # mise en page : calcul, hors de la boucle
+    name = export.filename(conversation.title, format)
+    return Response(
+        data,
+        media_type=export.MEDIA_TYPES[format],
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
     )
 
 
@@ -214,14 +265,21 @@ async def send_message(
     await ensure_model_info(model)  # capacités inconnues : lues une fois (réglage `think`)
     await db.commit()
 
-    llm_messages = [
-        {"role": MessageRole.SYSTEM.value, "content": SYSTEM_PROMPT},
-        *({"role": m.role.value, "content": m.content} for m in history),
-        {"role": MessageRole.USER.value, "content": payload.content},
-    ]
     provider = get_llm_provider(model.provider)
     call_options = chat_options(model)
     num_ctx = ModelParams.model_validate(model.params or {}).num_ctx or 8192
+    # Internet : off / always (recherche avant chaque réponse) / auto (le modèle décide)
+    web_mode = payload.web if web_search.enabled() else "off"
+    if web_mode == "auto" and not web_search.can_decide(model):
+        web_mode = "off"  # modèle trop petit ou sans outils : le chat ne propose pas « Auto »
+    system_prompt = f"{SYSTEM_PROMPT} Nous sommes le {today_fr()}."  # « actuel », « cette année »…
+    if web_mode == "auto":
+        system_prompt += " " + web_search.AUTO_INSTRUCTION
+    llm_messages = [
+        {"role": MessageRole.SYSTEM.value, "content": system_prompt},
+        *({"role": m.role.value, "content": m.content} for m in recent_history(history, num_ctx)),
+        {"role": MessageRole.USER.value, "content": payload.content},
+    ]
     previous_question = next(
         (m.content for m in reversed(history) if m.role == MessageRole.USER), None
     )
@@ -265,6 +323,20 @@ async def send_message(
         final: ChatChunk | None = None
         outcome, error_text = RequestStatus.CANCELLED, None  # tant qu'on n'est pas allé au bout
         yield sse_event({"type": "start", "model": model_info, "title": title})
+        use_web = web_mode == "always"
+        # Internet : la recherche part tout de suite, pendant celle dans les documents
+        web_results = (
+            asyncio.create_task(web_search.search(web_search.search_query(payload.content, previous_question)))
+            if use_web
+            else None
+        )
+        if payload.use_library or use_web:
+            searching = " et sur Internet" if use_web else ""
+            yield sse_event({
+                "type": "status",
+                "message": f"Recherche dans les documents{searching}…" if payload.use_library
+                else "Recherche sur Internet…",
+            })
         # Documents : pièces jointes de la conversation + recherche dans la base de connaissances
         async with SessionLocal() as session:
             context = await knowledge.build_chat_context(
@@ -274,28 +346,101 @@ async def send_message(
                 previous_question=previous_question,
                 use_library=payload.use_library,
                 num_ctx=num_ctx,
+                library_share=0.2 if use_web else 0.35,  # place laissée aux pages web
             )
+            texts = [context.text] if context.text else []
+            if web_results is not None:
+                try:
+                    results = await web_results
+                    if results:
+                        yield sse_event({
+                            "type": "status",
+                            "message": f"Lecture de {min(len(results), web_search.PAGES_TO_READ)} pages web…",
+                        })
+                    web = await web_search.read(
+                        session,
+                        web_search.search_query(payload.content, previous_question),
+                        results,
+                        first_number=len(context.sources) + 1,
+                        max_chars=int(num_ctx * 0.25 * knowledge.CHARS_PER_TOKEN),
+                    )
+                except web_search.WebSearchError as exc:
+                    web = knowledge.ChatContext(notices=[f"Recherche sur Internet impossible : {exc}"])
+                texts += [web.text] if web.text else []
+                context.sources += web.sources
+                context.notices += web.notices
         messages = list(llm_messages)
-        if context.text:
+        if texts:
             # Juste avant la question : le modèle lit les documents puis la question
-            messages.insert(len(messages) - 1, {"role": MessageRole.SYSTEM.value, "content": context.text})
+            messages.insert(len(messages) - 1, {"role": MessageRole.SYSTEM.value, "content": "\n\n".join(texts)})
         sources.extend(context.sources)
         if sources:
             yield sse_event({"type": "sources", "sources": sources})
         for notice in context.notices:
             yield sse_event({"type": "notice", "message": notice})
+        # Ce qui se passe avant le premier mot : chargement du modèle (s'il n'est pas en mémoire),
+        # puis lecture du prompt, d'autant plus longue qu'il y a d'historique et de documents.
         try:
-            async for chunk in provider.chat_stream(model_tag, messages, **call_options):
-                if first_token_ms is None and (chunk.content or chunk.thinking):
-                    first_token_ms = (time.perf_counter() - started) * 1000
-                if chunk.done:
-                    final = chunk
-                if chunk.thinking:
-                    thinking.append(chunk.thinking)
-                    yield sse_event({"type": "thinking", "content": chunk.thinking})
-                if chunk.content:
-                    content.append(chunk.content)
-                    yield sse_event({"type": "token", "content": chunk.content})
+            loaded = model_tag in {m.tag for m in await provider.running_models()}
+        except ProviderError:
+            loaded = True  # inconnu : on ne prétend pas charger
+        reading = "des sources" if texts else "de la question"
+        yield sse_event({
+            "type": "status",
+            "message": f"Lecture {reading}…" if loaded
+            else f"Chargement du modèle en mémoire, puis lecture {reading}…",
+        })
+        try:
+            searches = 0
+            while True:
+                # Mode « Auto » : l'outil de recherche est proposé tant que la limite n'est pas atteinte
+                offer = web_mode == "auto" and searches < web_search.MAX_AUTO_SEARCHES
+                calls: list[dict[str, Any]] = []
+                said: list[str] = []
+                stream = provider.chat_stream(
+                    model_tag, messages, tools=[web_search.WEB_TOOL] if offer else None, **call_options
+                )
+                async for chunk in stream:
+                    if first_token_ms is None and (chunk.content or chunk.thinking):
+                        first_token_ms = (time.perf_counter() - started) * 1000
+                    if chunk.done:
+                        final = chunk
+                    calls += chunk.tool_calls
+                    if chunk.thinking:
+                        thinking.append(chunk.thinking)
+                        yield sse_event({"type": "thinking", "content": chunk.thinking})
+                    if chunk.content:
+                        content.append(chunk.content)
+                        said.append(chunk.content)
+                        yield sse_event({"type": "token", "content": chunk.content})
+                if not calls:
+                    break
+                # Le modèle a demandé une recherche : on la fait, puis il reprend avec les pages
+                searches += 1
+                call = calls[0]
+                query = str(call["arguments"].get("query") or payload.content)[:300]
+                yield sse_event({"type": "status", "message": f"Recherche sur Internet : « {query} »…"})
+                web = await web_search.lookup(
+                    query,
+                    first_number=len(sources) + 1,
+                    max_chars=int(num_ctx * 0.25 * knowledge.CHARS_PER_TOKEN),
+                )
+                for notice in web.notices:
+                    yield sse_event({"type": "notice", "message": notice})
+                if web.sources:
+                    sources.extend(web.sources)
+                    yield sse_event({"type": "sources", "sources": sources})
+                messages.append({
+                    "role": MessageRole.ASSISTANT.value,
+                    "content": "".join(said),
+                    "tool_calls": [{"function": {"name": call["name"], "arguments": call["arguments"]}}],
+                })
+                messages.append({
+                    "role": "tool",
+                    "tool_name": call["name"],
+                    "content": web.text or "Aucun résultat exploitable sur Internet pour cette recherche.",
+                })
+                yield sse_event({"type": "status", "message": "Lecture des pages trouvées…"})
             message_id = await save_answer("".join(content), "".join(thinking))
             saved = True
             outcome = RequestStatus.OK

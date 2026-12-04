@@ -18,7 +18,6 @@ export default function AdminLayout() {
       ? [
           { to: '/admin/models', label: 'Modèles' },
           { to: '/admin/providers', label: 'Serveurs' },
-          { to: '/admin/monitoring', label: 'Monitoring' },
         ]
       : []),
     { to: '/admin/users', label: 'Utilisateurs' },

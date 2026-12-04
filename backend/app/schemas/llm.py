@@ -31,12 +31,14 @@ class ChatModelOut(BaseModel):
     capabilities: list[str]
     context_length: int | None
     installed: bool | None = None  # téléchargé sur son serveur ? (None = serveur injoignable)
+    web_auto: bool = False  # sait décider seul de chercher sur Internet (mode « Auto »)
 
 
 class ModelsOut(BaseModel):
     models: list[ChatModelOut]
     default_strong_id: int | None
     default_fast_id: int | None
+    web_search: bool = False  # bouton « Internet » proposé dans le chat
 
 
 # ---------------------------------------------------------------- côté superAdmin

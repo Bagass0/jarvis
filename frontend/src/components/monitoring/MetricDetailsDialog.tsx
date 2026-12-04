@@ -6,8 +6,6 @@ import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
-import Divider from '@mui/material/Divider';
-import InputAdornment from '@mui/material/InputAdornment';
 import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
 import Table from '@mui/material/Table';
@@ -15,27 +13,16 @@ import TableBody from '@mui/material/TableBody';
 import TableCell from '@mui/material/TableCell';
 import TableHead from '@mui/material/TableHead';
 import TableRow from '@mui/material/TableRow';
-import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Typography from '@mui/material/Typography';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import LinearProgress from '@mui/material/LinearProgress';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
 
-import { type Direction, type RangeKey, resetThreshold, saveThreshold, type Unit } from '../../api/monitoring';
-import { errorMessage, useNotify } from '../../stores/notify';
-import { formatDateTime, formatValue, RANGE_PHRASE } from './format';
+import { type Dashboard, type Direction, fetchDashboard, type Metric, type RangeKey, type Unit } from '../../api/monitoring';
+import { formatDateTime, formatPercent, formatValue, RANGE_LABEL } from './format';
 import ThresholdChart, { type ChartSeries } from './ThresholdChart';
-
-const UNIT_SUFFIX: Record<Unit, string> = {
-  percent: '%',
-  ms: 'ms',
-  tps: 'tok/s',
-  bytes: 'o',
-  bytes_per_s: 'o/s',
-  celsius: '°C',
-  count: '',
-};
 
 export interface MetricDetails {
   title: string;
@@ -44,91 +31,63 @@ export interface MetricDetails {
   kind?: 'line' | 'bar';
   series: ChartSeries[];
   stats: { label: string; value: string }[];
-  thresholdKey?: string; // mesure dont on peut régler les seuils
   direction?: Direction | null;
   warning?: number | null;
   critical?: number | null;
-  defaultWarning?: number | null;
-  defaultCritical?: number | null;
 }
 
-interface Props {
-  details: MetricDetails | null;
-  range: RangeKey;
-  timestamps: Date[];
-  onClose: () => void;
+/** Ce que montre la fenêtre, tiré du tableau de bord de la période choisie. */
+export type DetailsPicker = (dashboard: Dashboard) => MetricDetails | null;
+
+const RANGES: RangeKey[] = ['15m', '24h', '7d', '30d', '90d'];
+
+/** Détails d'une ou plusieurs mesures du catalogue (la première donne titre, texte et seuils). */
+export function metricDetails(metrics: (Metric | undefined)[], title?: string): MetricDetails | null {
+  const shown = metrics.filter((m): m is Metric => !!m?.available);
+  const [m] = shown;
+  if (!m) return null;
+  const valueLabel = m.value_kind === 'current' ? 'Maintenant' : m.value_kind === 'total' ? 'Total' : 'Moyenne';
+  return {
+    title: title ?? m.label,
+    description: shown.map((x) => x.description).join(' '),
+    unit: m.unit,
+    kind: m.key === 'requests' ? 'bar' : 'line',
+    series: shown.map((x) => ({ key: x.key, label: x.label, data: x.series })),
+    stats: [
+      { label: valueLabel, value: formatValue(m.value, m.unit) },
+      { label: 'Moyenne', value: formatValue(m.average ?? m.value, m.unit) },
+      { label: m.direction === 'below' ? 'Minimum' : 'Maximum', value: formatValue(m.extreme, m.unit) },
+      { label: 'Dans les seuils', value: formatPercent(m.within_pct) },
+    ],
+    direction: m.direction,
+    warning: m.warning,
+    critical: m.critical,
+  };
 }
 
-function ThresholdEditor({ details, onDone }: { details: MetricDetails; onDone: () => void }) {
-  const queryClient = useQueryClient();
-  const notify = useNotify((s) => s.notify);
-  const [warning, setWarning] = useState(details.warning?.toString() ?? '');
-  const [critical, setCritical] = useState(details.critical?.toString() ?? '');
-  const parse = (v: string) => (v.trim() === '' ? null : Number(v.replace(',', '.')));
-  const suffix = UNIT_SUFFIX[details.unit];
-  const sign = details.direction === 'below' ? '≤' : '≥';
-
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['admin', 'monitoring'] });
-  const save = useMutation({
-    mutationFn: () => saveThreshold(details.thresholdKey!, parse(warning), parse(critical)),
-    onSuccess: () => {
-      notify('Seuils enregistrés.', 'success');
-      refresh();
-      onDone();
-    },
-    onError: (err) => notify(errorMessage(err), 'error'),
-  });
-  const reset = useMutation({
-    mutationFn: () => resetThreshold(details.thresholdKey!),
-    onSuccess: () => {
-      notify('Seuils par défaut rétablis.', 'success');
-      refresh();
-      onDone();
-    },
-    onError: (err) => notify(errorMessage(err), 'error'),
-  });
-
-  return (
-    <Paper variant="outlined" sx={{ p: 2 }}>
-      <Typography variant="subtitle2">Points de surveillance</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        La carte passe en « Attention » ou « Critique » quand la valeur est {sign} au seuil. Pour les
-        ressources de la machine, un événement est ajouté au journal après 30 s de dépassement.
-      </Typography>
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
-        <TextField
-          size="small"
-          label={`Attention (${sign})`}
-          value={warning}
-          onChange={(e) => setWarning(e.target.value)}
-          slotProps={{ input: { endAdornment: <InputAdornment position="end">{suffix}</InputAdornment> } }}
-          helperText={`Par défaut : ${details.defaultWarning ?? '—'}`}
-        />
-        <TextField
-          size="small"
-          label={`Critique (${sign})`}
-          value={critical}
-          onChange={(e) => setCritical(e.target.value)}
-          slotProps={{ input: { endAdornment: <InputAdornment position="end">{suffix}</InputAdornment> } }}
-          helperText={`Par défaut : ${details.defaultCritical ?? '—'}`}
-        />
-      </Stack>
-      <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
-        <Button variant="contained" size="small" loading={save.isPending} onClick={() => save.mutate()}>
-          Enregistrer
-        </Button>
-        <Button size="small" loading={reset.isPending} onClick={() => reset.mutate()}>
-          Valeurs par défaut
-        </Button>
-      </Stack>
-    </Paper>
-  );
-}
-
-/** Vue détaillée d'une mesure : grande courbe (ou tableau), chiffres clés et seuils réglables. */
-export default function MetricDetailsDialog({ details, range, timestamps, onClose }: Props) {
+/** Historique détaillé d'une mesure : période au choix, grande courbe (ou tableau), chiffres clés et seuils. */
+export default function MetricDetailsDialog({ pick, onClose }: { pick: DetailsPicker; onClose: () => void }) {
   const [view, setView] = useState<'chart' | 'table'>('chart');
-  if (!details) return null;
+  const [range, setRange] = useState<RangeKey>('24h');
+  const query = useQuery({
+    queryKey: ['admin', 'monitoring', 'dashboard', range],
+    queryFn: () => fetchDashboard(range),
+    placeholderData: keepPreviousData,
+  });
+  const data = query.data;
+  const timestamps = useMemo(() => (data ? data.timestamps.map((t) => new Date(t)) : []), [data]);
+  const details = data ? pick(data) : null;
+
+  if (!details) {
+    return (
+      <Dialog open onClose={onClose} maxWidth="md" fullWidth>
+        <DialogContent>{query.isFetching ? <LinearProgress /> : 'Pas encore de mesure pour cette période.'}</DialogContent>
+        <DialogActions>
+          <Button onClick={onClose}>Fermer</Button>
+        </DialogActions>
+      </Dialog>
+    );
+  }
 
   const rows = timestamps
     .map((t, i) => ({ t, values: details.series.map((s) => s.data[i]) }))
@@ -138,7 +97,7 @@ export default function MetricDetailsDialog({ details, range, timestamps, onClos
   return (
     <Dialog open onClose={onClose} maxWidth="md" fullWidth>
       <DialogTitle sx={{ pb: 0.5 }}>{details.title}</DialogTitle>
-      <DialogContent>
+      <DialogContent sx={{ opacity: query.isPlaceholderData ? 0.6 : 1, transition: 'opacity 150ms' }}>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
           {details.description}
         </Typography>
@@ -154,8 +113,20 @@ export default function MetricDetailsDialog({ details, range, timestamps, onClos
           ))}
         </Box>
 
-        <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', mt: 3, mb: 1 }}>
-          <Typography variant="subtitle2">Évolution {RANGE_PHRASE[range]}</Typography>
+        <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap', mt: 3, mb: 1 }}>
+          <ToggleButtonGroup
+            size="small"
+            exclusive
+            value={range}
+            onChange={(_, v: RangeKey | null) => v && setRange(v)}
+            aria-label="Période"
+          >
+            {RANGES.map((key) => (
+              <ToggleButton key={key} value={key} sx={{ px: { xs: 1, sm: 1.5 }, whiteSpace: 'nowrap' }}>
+                {RANGE_LABEL[key]}
+              </ToggleButton>
+            ))}
+          </ToggleButtonGroup>
           <ToggleButtonGroup size="small" exclusive value={view} onChange={(_, v) => v && setView(v)}>
             <ToggleButton value="chart" aria-label="Graphique">
               <InsertChartOutlinedRoundedIcon fontSize="small" />
@@ -205,11 +176,12 @@ export default function MetricDetailsDialog({ details, range, timestamps, onClos
           </Box>
         )}
 
-        {details.thresholdKey && (
-          <>
-            <Divider sx={{ my: 3 }} />
-            <ThresholdEditor key={details.thresholdKey} details={details} onDone={onClose} />
-          </>
+        {details.direction && (details.warning != null || details.critical != null) && (
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
+            Seuils : « Attention » {details.direction === 'below' ? '≤' : '≥'} {formatValue(details.warning, details.unit)}
+            {details.critical != null && <> · « Critique » {details.direction === 'below' ? '≤' : '≥'} {formatValue(details.critical, details.unit)}</>}
+            . Pour les ressources de la machine, une alerte est ajoutée au journal après 30 s de dépassement.
+          </Typography>
         )}
       </DialogContent>
       <DialogActions>

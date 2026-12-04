@@ -3,8 +3,8 @@
 #
 #      docker compose up -d        (ou : make dev)
 #
-#  Lance : PostgreSQL/pgvector, Ollama, backend FastAPI, worker (téléchargements)
-#          et frontend Vite, avec rechargement automatique du code.
+#  Lance : PostgreSQL/pgvector, Ollama, SearXNG (recherche Internet), backend FastAPI,
+#          worker (téléchargements) et frontend Vite, avec rechargement automatique du code.
 #  Puis ouvrir http://localhost:5173  (port réglable : FRONTEND_PORT)
 #
 #  Le serveur Ollama utilisé (conteneur Docker ou application Ollama du Mac, avec GPU) et le
@@ -36,6 +36,13 @@ x-app-env: &app-env
   # Monitoring (Administration › Monitoring)
   MONITORING_INTERVAL_SECONDS: ${MONITORING_INTERVAL_SECONDS:-10}
   MONITORING_RETENTION_DAYS: ${MONITORING_RETENTION_DAYS:-90}
+  # Agent de mesure du Mac (make host-agent, lancé par make dev) : vrai GPU et mémoire du Mac
+  HOST_AGENT_URL: ${HOST_AGENT_URL:-http://host.docker.internal:9101}
+  # Recherche sur Internet (bouton « Internet » du chat). Vide = désactivée.
+  SEARXNG_URL: ${SEARXNG_URL-http://searxng:8080}
+  # Export des réponses en PDF / Word : nom de l'agence et couleur en en-tête
+  EXPORT_BRAND: ${EXPORT_BRAND:-Jarvis}
+  EXPORT_COLOR: ${EXPORT_COLOR:-#2563eb}
 
 services:
   db:
@@ -66,6 +73,15 @@ services:
       timeout: 5s
       retries: 20
 
+  # Moteur de recherche du bouton « Internet » du chat (joignable par le backend uniquement)
+  searxng:
+    image: searxng/searxng:latest
+    restart: unless-stopped
+    environment:
+      SEARXNG_CONTACT_URL: ${SEARXNG_CONTACT_URL:-} # active Wikipédia (voir searxng/settings.yml)
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+
   backend:
     build:
       context: ./backend
@@ -89,6 +105,8 @@ services:
       ollama:
         condition: service_started
         required: false
+      searxng:
+        condition: service_started
 
   # Exécute les tâches de fond (téléchargements de modèles) : elles continuent même si la
   # page est fermée. Après une modification de son code : docker compose restart worker

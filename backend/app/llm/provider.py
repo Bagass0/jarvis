@@ -59,6 +59,8 @@ class ChatChunk:
     content: str = ""
     thinking: str = ""
     done: bool = False
+    # Outils que le modèle demande d'appeler : [{"name": "web_search", "arguments": {...}}]
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
     # Statistiques fournies avec le dernier morceau (done=True)
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
@@ -97,7 +99,16 @@ class LLMProvider(ABC):
         options: dict[str, Any] | None = None,
         keep_alive: str | None = None,
         think: bool | None = None,
+        tools: list[dict[str, Any]] | None = None,  # outils proposés au modèle (format Ollama/OpenAI)
     ) -> AsyncIterator[ChatChunk]: ...
 
     @abstractmethod
-    async def embed(self, tag: str, texts: list[str]) -> list[list[float]]: ...
+    async def load(
+        self, tag: str, *, options: dict[str, Any] | None = None, keep_alive: str | None = None
+    ) -> None:
+        """Charge le modèle en mémoire sans rien générer (le prochain message part tout de suite)."""
+
+    @abstractmethod
+    async def embed(
+        self, tag: str, texts: list[str], keep_alive: str | None = None
+    ) -> list[list[float]]: ...

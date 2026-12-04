@@ -1,21 +1,17 @@
 import type { RangeKey, Unit } from '../../api/monitoring';
 
 export const RANGE_LABEL: Record<RangeKey, string> = {
-  '15m': 'Temps réel',
+  '15m': '15 min',
   '24h': '24 h',
   '7d': '7 jours',
   '30d': '30 jours',
   '90d': '90 jours',
 };
 
-/** « sur 24 h », « sur les 15 dernières minutes »… */
-export const RANGE_PHRASE: Record<RangeKey, string> = {
-  '15m': 'sur 15 min',
-  '24h': 'sur 24 h',
-  '7d': 'sur 7 jours',
-  '30d': 'sur 30 jours',
-  '90d': 'sur 90 jours',
-};
+/** « sur 24 h », « sur 7 jours »… */
+export const RANGE_PHRASE = Object.fromEntries(
+  Object.entries(RANGE_LABEL).map(([key, label]) => [key, `sur ${label}`]),
+) as Record<RangeKey, string>;
 
 export function formatNumber(value: number | null | undefined, digits = 0): string {
   if (value == null) return '—';
@@ -121,4 +117,9 @@ export function formatSince(iso: string | null): string {
   const hours = Math.round(minutes / 60);
   if (hours < 48) return `${hours} h`;
   return `${Math.round(hours / 24)} j`;
+}
+
+/** Part d'un modèle chargé qui tient sur le GPU, en %. */
+export function gpuShare(model: { size_bytes: number; vram_bytes: number }): number {
+  return model.size_bytes ? (model.vram_bytes / model.size_bytes) * 100 : 0;
 }

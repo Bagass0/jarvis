@@ -58,6 +58,19 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   return (await response.json()) as T;
 }
 
+/** Télécharge un fichier protégé par le jeton (ex. : export PDF), sous le nom donné par le serveur. */
+export async function download(path: string): Promise<void> {
+  const response = await fetch(`/api${path}`, { headers: authHeaders() });
+  if (!response.ok) throw await toApiError(response);
+  const name = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get('Content-Disposition') ?? '')?.[1];
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name ? decodeURIComponent(name) : 'jarvis';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /** Envoie une requête POST et lit la réponse comme un flux Server-Sent Events. */
 export async function* streamSSE<T>(
   path: string,
@@ -70,6 +83,16 @@ export async function* streamSSE<T>(
     body: JSON.stringify(json ?? {}),
     signal,
   });
+  yield* readSSE<T>(response);
+}
+
+/** Ouvre un flux Server-Sent Events en lecture (GET), ex : mesures en direct. */
+export async function* streamEvents<T>(path: string, signal?: AbortSignal): AsyncGenerator<T> {
+  const response = await fetch(`/api${path}`, { headers: authHeaders(), signal });
+  yield* readSSE<T>(response);
+}
+
+async function* readSSE<T>(response: Response): AsyncGenerator<T> {
   if (!response.ok || !response.body) throw await toApiError(response);
 
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();

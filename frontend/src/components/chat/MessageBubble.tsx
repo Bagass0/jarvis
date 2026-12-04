@@ -11,6 +11,7 @@ import Typography from '@mui/material/Typography';
 
 import type { Source } from '../../api/knowledge';
 import JarvisLogo from '../layout/JarvisLogo';
+import ExportButton from './ExportButton';
 import Markdown from './Markdown';
 import SourcesList from './SourcesList';
 
@@ -23,6 +24,8 @@ export interface DisplayMessage {
   streaming?: boolean;
   sources?: Source[] | null; // documents consultés / cités
   notices?: string[]; // ex. : pièce jointe illisible, recherche indisponible
+  status?: string | null; // étape en cours avant le 1er mot
+  exportPath?: string; // réponse enregistrée : exportable en PDF / Word
 }
 
 function ThinkingBlock({ text, active }: { text: string; active: boolean }) {
@@ -74,7 +77,8 @@ export default function MessageBubble({ message }: { message: DisplayMessage }) 
     );
   }
 
-  const waiting = message.streaming && !message.content && !message.thinking;
+  // Étape en cours : avant le 1er mot, ou une recherche sur Internet décidée pendant la réflexion
+  const waiting = message.streaming && !message.content && (!message.thinking || !!message.status);
   return (
     <Stack direction="row" spacing={1.5} sx={{ alignItems: 'flex-start' }}>
       <Box sx={{ pt: 0.25 }}>
@@ -87,7 +91,7 @@ export default function MessageBubble({ message }: { message: DisplayMessage }) 
         {waiting && (
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', color: 'text.secondary', py: 0.5 }}>
             <CircularProgress size={14} />
-            <Typography variant="body2">Jarvis charge le modèle et réfléchit…</Typography>
+            <Typography variant="body2">{message.status ?? 'Jarvis prépare sa réponse…'}</Typography>
           </Stack>
         )}
         {message.notices?.map((notice) => (
@@ -99,10 +103,15 @@ export default function MessageBubble({ message }: { message: DisplayMessage }) 
         {message.sources && message.sources.length > 0 && (
           <SourcesList sources={message.sources} content={message.content} streaming={message.streaming} />
         )}
-        {message.modelTag && !message.streaming && (
-          <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mt: 0.5 }}>
-            {message.modelTag}
-          </Typography>
+        {!message.streaming && (message.modelTag || message.exportPath) && (
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mt: 0.5, ml: -1 }}>
+            {message.exportPath && <ExportButton path={message.exportPath} />}
+            {message.modelTag && (
+              <Typography variant="caption" color="text.disabled">
+                {message.modelTag}
+              </Typography>
+            )}
+          </Stack>
         )}
       </Box>
     </Stack>

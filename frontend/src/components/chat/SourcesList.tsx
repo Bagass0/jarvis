@@ -1,4 +1,5 @@
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
+import PublicRoundedIcon from '@mui/icons-material/PublicRounded';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
@@ -22,6 +23,24 @@ function citedNumbers(content: string): Set<number> {
 
 function SourceChip({ source }: { source: Source }) {
   const notify = useNotify((s) => s.notify);
+  if (source.kind === 'web') {
+    return (
+      <Tooltip title={`${source.name} : ouvrir la page (${source.site})`}>
+        <Chip
+          size="small"
+          variant="outlined"
+          icon={<PublicRoundedIcon />}
+          label={`[${source.n}] ${source.site} · ${source.name}`}
+          component="a"
+          href={source.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          clickable
+          sx={{ maxWidth: '100%' }}
+        />
+      </Tooltip>
+    );
+  }
   const folder = source.path.split('/').slice(0, -1).join(' › ');
   const label = `[${source.n}] ${source.name}${source.location ? ` · ${source.location}` : ''}`;
   return (

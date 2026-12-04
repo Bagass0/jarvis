@@ -2,6 +2,7 @@ import Box from '@mui/material/Box';
 import type { SxProps, Theme } from '@mui/material/styles';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { memo } from 'react';
 
 const markdownSx: SxProps<Theme> = {
   wordBreak: 'break-word',
@@ -44,12 +45,15 @@ const markdownSx: SxProps<Theme> = {
   '& hr': { border: 0, borderTop: 1, borderColor: 'divider', my: 2 },
 };
 
-export default function Markdown({ children }: { children: string }) {
+const PLUGINS = [remarkGfm];
+
+// Mémoïsé : pendant qu'une réponse s'écrit, l'historique n'est pas ré-analysé à chaque mot
+export default memo(function Markdown({ children }: { children: string }) {
   return (
     <Box sx={markdownSx}>
       {/* Les modèles écrivent parfois <br> dans les tableaux : le HTML n'est pas interprété
           (sécurité), on le remplace donc par un séparateur lisible. */}
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{children.replace(/<br\s*\/?>/gi, ' · ')}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={PLUGINS}>{children.replace(/<br\s*\/?>/gi, ' · ')}</ReactMarkdown>
     </Box>
   );
-}
+});

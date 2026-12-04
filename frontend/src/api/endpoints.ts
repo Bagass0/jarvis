@@ -26,6 +26,8 @@ export const fetchMe = () => api<User>('/auth/me');
 
 // ---------------------------------------------------------------- chat
 export const fetchModels = () => api<ModelsResponse>('/models');
+/** Charge le modèle en mémoire dès qu'il est choisi : le premier message part sans attendre. */
+export const loadModel = (id: number) => api<void>(`/models/${id}/load`, { method: 'POST' });
 export const fetchConversations = () => api<Conversation[]>('/conversations');
 export const fetchConversation = (id: number) => api<ConversationDetail>(`/conversations/${id}`);
 export const createConversation = (payload: { title?: string; model_id?: number | null }) =>

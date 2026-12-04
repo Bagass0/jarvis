@@ -30,8 +30,6 @@ class MetricOut(BaseModel):
     direction: Direction | None
     warning: float | None
     critical: float | None
-    default_warning: float | None
-    default_critical: float | None
     available: bool  # des relevés existent pour cette mesure
     value: float | None  # valeur mise en avant
     value_kind: Literal["current", "average", "total"]
@@ -53,18 +51,14 @@ class ProviderCardOut(BaseModel):
     name: str
     is_primary: bool
     online: bool
-    version: str | None
     error: str | None
     latency_ms: float | None
     status: Status
     availability_pct: float | None
     average_latency_ms: float | None
     max_latency_ms: float | None
-    within_pct: float | None
-    has_gpu: bool | None  # None = aucun modèle chargé sur la période, on ne sait pas
     loaded_models: list[LoadedModelOut]
     latency_series: list[float | None]
-    memory_series: list[float | None]  # mémoire occupée par les modèles chargés (octets)
 
 
 class GpuServerOut(BaseModel):
@@ -89,7 +83,6 @@ class ModelFitOut(BaseModel):
     errors: int
     avg_tokens_per_second: float | None
     avg_ttft_ms: float | None
-    avg_load_ms: float | None
     status: Status
     verdict: str
     reasons: list[str]
@@ -129,21 +122,18 @@ class HealthOut(BaseModel):
 
 
 class ThresholdOut(BaseModel):
-    key: str
     warning: float | None
     critical: float | None
-    default_warning: float | None
-    default_critical: float | None
 
 
 class DashboardOut(BaseModel):
     generated_at: datetime
     range: RangeKey
     interval_seconds: int
-    bucket_seconds: int
     timestamps: list[datetime]
     machine_label: str
     is_docker_desktop: bool
+    host_measured: bool  # mesures du Mac lui-même (agent), et non de la machine virtuelle de Docker
     cpu_count: int
     health: HealthOut
     metrics: list[MetricOut]
@@ -152,11 +142,6 @@ class DashboardOut(BaseModel):
     gpu_servers: list[GpuServerOut]  # serveurs Ollama dont les modèles tournent sur un GPU
     models: list[ModelFitOut]
     verdict: VerdictOut
-
-
-class ThresholdIn(BaseModel):
-    warning: float | None
-    critical: float | None
 
 
 class RequestOut(BaseModel):

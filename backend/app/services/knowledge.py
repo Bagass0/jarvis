@@ -35,6 +35,11 @@ PRIORITY_SYNC = -1  # synchronisation NAS : après les envois manuels
 SEARCH_CANDIDATES = 40  # candidats par méthode (sens / mots-clés) avant fusion
 MIN_SIMILARITY = 0.25  # en dessous, un passage trouvé uniquement « par le sens » est écarté
 MAX_CHUNKS_PER_DOCUMENT = 2
+# La base est consultée à chaque question, mais ses passages ne sont donnés au modèle que si le
+# meilleur est assez proche de la question (sinon : question sans rapport, réponse plus rapide).
+# Mesuré sur la base réelle : vraies questions ≥ 0,56 ; « écris un script », « c'est quoi un LLM »…
+# ≤ 0,49. Prudent : dans le doute, les documents sont donnés.
+LIBRARY_RELEVANCE = 0.5
 CHARS_PER_TOKEN = 4  # approximation pour le français
 SKIPPED_NAMES = (".", "~$")  # fichiers cachés, fichiers temporaires d'Office
 
@@ -249,9 +254,9 @@ def query_text_for(model_tag: str, question: str) -> str:
     return QUERY_INSTRUCTION + question if "qwen3-embedding" in model_tag else question
 
 
-async def embed(provider: LLMProvider, tag: str, texts: list[str]) -> list[list[float]]:
+async def embed(provider: LLMProvider, model: LLMModel, texts: list[str]) -> list[list[float]]:
     try:
-        return await provider.embed(tag, texts)
+        return await provider.embed(model.tag, texts, keep_alive=(model.params or {}).get("keep_alive"))
     except ProviderError as exc:
         raise KnowledgeError(f"Vectorisation impossible : {exc}") from exc
 
@@ -301,7 +306,7 @@ async def index_document(document_id: int) -> None:
     for start in range(0, len(chunks), EMBED_BATCH):
         batch = [f"{contexts[i]}\n{chunks[i].content}" for i in range(start, min(start + EMBED_BATCH, len(chunks)))]
         try:
-            vectors += await embed(provider, model_tag, batch)
+            vectors += await embed(provider, model, batch)
         except KnowledgeError as exc:
             await fail(DocumentStatus.ERROR, str(exc))
             raise
@@ -403,7 +408,7 @@ async def search(
     Les mots-clés rattrapent ce que le sens rate souvent : noms propres, villes, chiffres.
     """
     model, provider = await embedding_model(db)
-    vector = (await embed(provider, model.tag, [query_text_for(model.tag, question)]))[0]
+    vector = (await embed(provider, model, [query_text_for(model.tag, question)]))[0]
     rows = (
         await db.execute(
             _SEARCH_SQL,
@@ -499,6 +504,17 @@ def _source(n: int, document: Document | Hit, location: str = "") -> dict[str, A
     }
 
 
+def relevant_hits(hits: list[Hit]) -> list[Hit]:
+    """Écarte les passages de la base si aucun n'est vraiment proche de la question.
+
+    Les pièces jointes sont toujours gardées : l'utilisateur les a données exprès.
+    """
+    best = max((h.similarity or 0 for h in hits if h.scope == DocumentScope.LIBRARY), default=0)
+    if best >= LIBRARY_RELEVANCE:
+        return hits
+    return [h for h in hits if h.scope != DocumentScope.LIBRARY]
+
+
 def _date_hint(moment: datetime | None) -> str:
     return f" · fichier daté du {moment:%d/%m/%Y}" if moment else ""
 
@@ -511,10 +527,12 @@ async def build_chat_context(
     previous_question: str | None,
     use_library: bool,
     num_ctx: int,
+    library_share: float = 0.35,
 ) -> ChatContext:
     """Prépare ce que le modèle doit lire : pièces jointes (entières si possible) + passages trouvés.
 
-    Budget : ~40 % du contexte du modèle pour les pièces jointes entières, ~35 % pour les passages.
+    Budget : ~40 % du contexte du modèle pour les pièces jointes entières, ~35 % pour les passages
+    (moins quand Internet est aussi consulté : `library_share`).
     """
     result = ChatContext()
     attachments = (
@@ -563,12 +581,12 @@ async def build_chat_context(
                 library=use_library,
                 conversation_id=conversation_id if large else None,
                 limit=8,
-                max_chars=int(num_ctx * 0.35 * CHARS_PER_TOKEN),
+                max_chars=int(num_ctx * library_share * CHARS_PER_TOKEN),
             )
         except KnowledgeError as exc:
             result.notices.append(f"Recherche dans les documents indisponible : {exc}")
             hits = []
-        for hit in hits:
+        for hit in relevant_hits(hits):
             n = len(result.sources) + 1
             result.sources.append(_source(n, hit, hit.location))
             label = "Pièce jointe" if hit.scope == DocumentScope.CONVERSATION else "Base de connaissances"

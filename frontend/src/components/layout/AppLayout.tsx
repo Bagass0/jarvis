@@ -1,6 +1,7 @@
 import AdminPanelSettingsRoundedIcon from '@mui/icons-material/AdminPanelSettingsRounded';
 import ChatRoundedIcon from '@mui/icons-material/ChatRounded';
 import LibraryBooksRoundedIcon from '@mui/icons-material/LibraryBooksRounded';
+import MonitorHeartRoundedIcon from '@mui/icons-material/MonitorHeartRounded';
 import AppBar from '@mui/material/AppBar';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -46,6 +47,7 @@ export default function AppLayout() {
           </Typography>
           {navButton('/chat', 'Chat', <ChatRoundedIcon />)}
           {navButton('/library', 'Base de connaissances', <LibraryBooksRoundedIcon />)}
+          {hasRole(user, 'superadmin') && navButton('/monitoring', 'Monitoring', <MonitorHeartRoundedIcon />)}
           {hasRole(user, 'admin') &&
             navButton('/admin', 'Administration', <AdminPanelSettingsRoundedIcon />)}
           <Box sx={{ flex: 1 }} />

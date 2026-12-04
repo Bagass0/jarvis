@@ -130,10 +130,13 @@ class OllamaProvider(LLMProvider):
         options: dict[str, Any] | None = None,
         keep_alive: str | None = None,
         think: bool | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[ChatChunk]:
         extra: dict[str, Any] = {}
         if think is not None:
             extra["think"] = think
+        if tools:
+            extra["tools"] = tools
         try:
             stream = await self._client.chat(
                 model=tag,
@@ -149,6 +152,10 @@ class OllamaProvider(LLMProvider):
                     content=message.content or "",
                     thinking=getattr(message, "thinking", None) or "",
                     done=bool(part.done),
+                    tool_calls=[
+                        {"name": call.function.name, "arguments": dict(call.function.arguments or {})}
+                        for call in message.tool_calls or []
+                    ],
                 )
                 if part.done:
                     chunk.prompt_tokens = getattr(part, "prompt_eval_count", None)
@@ -159,9 +166,21 @@ class OllamaProvider(LLMProvider):
         except self._ERRORS as exc:
             raise self._error(exc, tag) from exc
 
-    async def embed(self, tag: str, texts: list[str]) -> list[list[float]]:
+    async def load(
+        self, tag: str, *, options: dict[str, Any] | None = None, keep_alive: str | None = None
+    ) -> None:
+        # Une conversation vide charge le modèle. Mêmes options (num_ctx) que le chat : sinon
+        # Ollama le rechargerait au premier message.
         try:
-            response = await self._client.embed(model=tag, input=texts)
+            await self._client.chat(model=tag, messages=[], options=options or None, keep_alive=keep_alive)
+        except self._ERRORS as exc:
+            raise self._error(exc, tag) from exc
+
+    async def embed(
+        self, tag: str, texts: list[str], keep_alive: str | None = None
+    ) -> list[list[float]]:
+        try:
+            response = await self._client.embed(model=tag, input=texts, keep_alive=keep_alive)
         except self._ERRORS as exc:
             raise self._error(exc, tag) from exc
         return [list(vector) for vector in response.embeddings]

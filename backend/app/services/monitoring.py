@@ -1,25 +1,32 @@
 """Collecte du monitoring : relevés périodiques, alertes sur seuils, journal d'événements.
 
-La boucle `Monitor.run()` tourne dans le service `worker`, en parallèle des tâches de fond.
+La boucle `Monitor.run()` tourne dans le service `worker`, en parallèle des tâches de fond :
+- toutes les MONITORING_LIVE_SECONDS (2 s), une mesure « en direct » de la machine, diffusée aux
+  pages ouvertes par Postgres (NOTIFY monitoring_live → flux SSE de l'API) ;
+- toutes les MONITORING_INTERVAL_SECONDS (10 s), un relevé enregistré pour l'historique : moyenne
+  des mesures en direct de l'intervalle, serveurs Ollama, seuils et alertes.
 """
 
 import asyncio
+import dataclasses
+import json
 import logging
+import math
 import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 import psutil
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.db.session import SessionLocal
-from app.llm.provider import LoadedModel, ProviderError, ProviderHealth
+from app.db.session import SessionLocal, engine
+from app.llm.provider import LoadedModel, ProviderError
 from app.llm.registry import get_llm_provider
-from app.models.job import Job, JobStatus
 from app.models.llm import Provider
 from app.models.monitoring import (
     EventLevel,
@@ -28,14 +35,22 @@ from app.models.monitoring import (
     ProviderSample,
     SystemSample,
 )
-from app.services.metrics_catalog import METRICS_BY_KEY, Status, Thresholds, load_thresholds
+from app.services.providers import probe
+from app.services.metrics_catalog import METRICS_BY_KEY, MetricDef, Status, thresholds_for
 
 logger = logging.getLogger("jarvis.monitoring")
 
 EVENTS_RETENTION = timedelta(days=180)  # journal et requêtes : gardés plus longtemps
 CLEANUP_EVERY_SECONDS = 3600
 SUSTAINED_SAMPLES = 3  # une alerte n'est levée (ou levée) qu'après 3 relevés consécutifs
-ALERTED_METRICS = ("cpu", "memory", "swap", "disk", "gpu_util", "gpu_memory", "gpu_temp")
+ALERTED_METRICS = (
+    "cpu", "memory", "memory_pressure", "swap_activity", "disk", "gpu_util", "gpu_temp",
+)
+
+
+def sustained_samples(metric: MetricDef, interval: float) -> int:
+    """Relevés de suite avant d'alerter : la durée du catalogue (GPU : 5 min), sinon 3."""
+    return math.ceil(metric.sustain.total_seconds() / interval) if metric.sustain else SUSTAINED_SAMPLES
 
 
 # ---------------------------------------------------------------- journal d'événements
@@ -90,6 +105,7 @@ class AlertTracker:
     level: Status = "ok"
     candidate: Status = "ok"
     streak: int = 0
+    required: int = SUSTAINED_SAMPLES
 
     def update(self, status: Status) -> Status | None:
         """Retourne le nouveau niveau quand il change, sinon None."""
@@ -102,7 +118,7 @@ class AlertTracker:
             self.streak += 1
         else:
             self.candidate, self.streak = status, 1
-        if self.streak >= SUSTAINED_SAMPLES:
+        if self.streak >= self.required:
             self.level, self.streak = status, 0
             return status
         return None
@@ -121,7 +137,9 @@ def sample_values(sample: SystemSample) -> dict[str, float | None]:
     return {
         "cpu": sample.cpu_percent,
         "memory": _percent(sample.mem_used_bytes, sample.mem_total_bytes),
-        "swap": _percent(sample.swap_used_bytes, sample.swap_total_bytes),
+        "memory_pressure": sample.memory_pressure_percent,
+        "swap_activity": sample.swap_out_bytes_per_s,
+        "swap": sample.swap_used_bytes,
         "disk": _percent(sample.disk_used_bytes, sample.disk_total_bytes),
         "network": None if rx is None or tx is None else rx + tx,
         "gpu_util": sample.gpu_util_percent,
@@ -174,7 +192,7 @@ class GpuReader:
 
     def read(self) -> dict[str, float | int | None]:
         empty = {"gpu_util_percent": None, "gpu_mem_used_bytes": None,
-                 "gpu_mem_total_bytes": None, "gpu_temp_c": None}
+                 "gpu_mem_total_bytes": None, "gpu_temp_c": None, "gpu_name": None}
         if not self.handles:
             return empty
         try:
@@ -184,6 +202,7 @@ class GpuReader:
             temps = [
                 nvml.nvmlDeviceGetTemperature(h, nvml.NVML_TEMPERATURE_GPU) for h in self.handles
             ]
+            names = [nvml.nvmlDeviceGetName(h) for h in self.handles]
         except Exception:  # noqa: BLE001
             logger.exception("Lecture du GPU impossible")
             return empty
@@ -192,6 +211,7 @@ class GpuReader:
             "gpu_mem_used_bytes": sum(m.used for m in memories),
             "gpu_mem_total_bytes": sum(m.total for m in memories),
             "gpu_temp_c": max(temps),
+            "gpu_name": " + ".join(n.decode() if isinstance(n, bytes) else str(n) for n in names),
         }
 
 
@@ -209,9 +229,102 @@ def read_system() -> dict[str, float | int | None]:
         "mem_total_bytes": memory.total,
         "swap_used_bytes": swap.used,
         "swap_total_bytes": swap.total,
+        "swap_out": swap.sout,
         "disk_used_bytes": disk.used,
         "disk_total_bytes": disk.total,
     }
+
+
+LIVE_CHANNEL = "monitoring_live"  # canal Postgres (NOTIFY) des mesures en direct
+AVERAGED = (
+    "cpu_percent", "gpu_util_percent", "net_rx_bytes_per_s", "net_tx_bytes_per_s",
+    "swap_out_bytes_per_s",
+)
+
+
+@dataclass
+class Reading:
+    """Une mesure de la machine, prise toutes les MONITORING_LIVE_SECONDS."""
+
+    at: datetime
+    host: bool  # True : le Mac lui-même (agent) ; False : la machine qui fait tourner Docker
+    machine_label: str | None
+    cpu_count: int | None
+    cpu_percent: float | None
+    mem_used_bytes: int | None
+    mem_total_bytes: int | None
+    swap_used_bytes: int | None
+    swap_total_bytes: int | None
+    swap_out_bytes_per_s: float | None
+    memory_pressure_percent: float | None
+    disk_used_bytes: int | None
+    disk_total_bytes: int | None
+    net_rx_bytes_per_s: float | None
+    net_tx_bytes_per_s: float | None
+    gpu_util_percent: float | None
+    gpu_mem_used_bytes: int | None
+    gpu_mem_total_bytes: int | None
+    gpu_temp_c: float | None
+    gpu_name: str | None
+
+
+def average_readings(readings: list[Reading]) -> Reading:
+    """Résumé d'un intervalle pour l'historique : moyenne de la charge (processeur, GPU, réseau),
+    dernière valeur pour le reste (mémoire, disque…)."""
+    last = readings[-1]
+    values: dict[str, Any] = {}
+    for key in AVERAGED:
+        numbers = [v for r in readings if r.host == last.host and (v := getattr(r, key)) is not None]
+        values[key] = sum(numbers) / len(numbers) if numbers else None
+    return Reading(**{**asdict(last), **values})
+
+
+class HostAgent:
+    """Agent de mesure lancé sur le Mac (scripts/host_agent.py) : le seul moyen, depuis Docker,
+    de connaître le GPU, la mémoire et le processeur réels du Mac."""
+
+    def __init__(self, url: str | None) -> None:
+        self.url = url.rstrip("/") + "/metrics" if url else None
+        self.client = httpx.AsyncClient(timeout=1.5) if url else None
+
+    async def read(self) -> dict[str, Any] | None:
+        if self.client is None or self.url is None:
+            return None
+        try:
+            response = await self.client.get(self.url)
+            response.raise_for_status()
+            data = response.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+
+class RateMeter:
+    """Débits (octets/s) à partir de compteurs cumulés (réseau, écriture du swap)."""
+
+    def __init__(self) -> None:
+        self.previous: dict[str, tuple[float, int]] = {}
+
+    def rate(self, key: str, counter: int | None) -> float | None:
+        now = time.monotonic()
+        previous = self.previous.pop(key, None)
+        if counter is None:
+            return None
+        self.previous[key] = (now, counter)
+        if previous is None or now <= previous[0]:
+            return None
+        return max(0.0, (counter - previous[1]) / (now - previous[0]))
+
+    def reset(self) -> None:
+        self.previous.clear()
+
+
+def format_metric(value: float, unit: str) -> str:
+    if unit == "celsius":
+        return f"{value:.0f} °C"
+    if unit == "bytes_per_s":
+        return f"{value / 1024**2:.1f} Mo/s"
+    return f"{value:.0f} %"
 
 
 # ---------------------------------------------------------------- boucle de collecte
@@ -220,11 +333,20 @@ class Monitor:
         settings = get_settings()
         self.interval = settings.monitoring_interval_seconds
         self.retention = timedelta(days=settings.monitoring_retention_days)
-        self.host_proc = settings.host_proc_path
         self.online: dict[int, bool] = {}  # dernier état connu de chaque serveur
-        self.alerts = {key: AlertTracker() for key in ALERTED_METRICS}
-        self.net_previous: tuple[float, int, int] | None = None
+        self.alerts = {
+            key: AlertTracker(required=sustained_samples(METRICS_BY_KEY[key], self.interval))
+            for key in ALERTED_METRICS
+        }
+        self.live_interval = max(1.0, settings.monitoring_live_seconds)
+        self.host_proc = settings.host_proc_path
+        self.agent = HostAgent(settings.host_agent_url)
+        self.agent_ok: bool | None = None  # dernier état connu de l'agent du Mac
+        self.rates_local = RateMeter()  # compteurs de la machine vue depuis Docker
+        self.rates_agent = RateMeter()  # compteurs du Mac (agent)
         self.gpu = GpuReader()
+        self.buffer: list[Reading] = []  # mesures en direct depuis le dernier relevé
+        self.primary: Provider | None = None  # serveur utilisé : ses modèles chargés, en direct
         self.last_cleanup = 0.0
 
     async def start(self) -> None:
@@ -251,36 +373,80 @@ class Monitor:
                 await add_event(db, EventLevel.INFO, "worker", "Worker démarré.")
             await db.commit()
 
-    def _network_rate(self) -> tuple[float | None, float | None]:
-        counters = read_network_counters(self.host_proc)
-        if counters is None:
-            return None, None
-        now = time.monotonic()
-        previous, self.net_previous = self.net_previous, (now, *counters)
-        if previous is None:
-            return None, None
-        elapsed = now - previous[0]
-        if elapsed <= 0:
-            return None, None
-        return (
-            max(0.0, (counters[0] - previous[1]) / elapsed),
-            max(0.0, (counters[1] - previous[2]) / elapsed),
+    async def _read_agent(self) -> Reading | None:
+        data = await self.agent.read()
+        ok = data is not None
+        if self.agent.url and ok != self.agent_ok:
+            if not ok:
+                await log_event(
+                    EventLevel.WARNING, "worker",
+                    "Agent de mesure du Mac injoignable : GPU et mémoire du Mac non mesurés "
+                    "(chiffres de la machine virtuelle de Docker à la place). Pour le lancer : make host-agent.",
+                )
+            elif self.agent_ok is False:
+                await log_event(EventLevel.INFO, "worker", "Agent de mesure du Mac de nouveau joignable.")
+            self.agent_ok = ok
+        if data is None:
+            return None
+        rate = self.rates_agent.rate
+        fields = {f.name for f in dataclasses.fields(Reading)}
+        return Reading(**{
+            **dict.fromkeys(fields),
+            **{k: v for k, v in data.items() if k in fields},
+            "at": datetime.now(UTC),
+            "host": True,
+            "net_rx_bytes_per_s": rate("rx", data.get("net_rx_bytes")),
+            "net_tx_bytes_per_s": rate("tx", data.get("net_tx_bytes")),
+            "swap_out_bytes_per_s": rate("swap_out", data.get("swap_out_bytes")),
+        })
+
+    async def read_machine(self) -> Reading:
+        """Le Mac via son agent s'il répond, sinon la machine vue depuis Docker."""
+        reading = await self._read_agent()
+        if reading is not None:
+            self.rates_local.reset()
+            return reading
+        self.rates_agent.reset()
+        system = await asyncio.to_thread(read_system)
+        gpu = await asyncio.to_thread(self.gpu.read)
+        rx, tx = read_network_counters(self.host_proc) or (None, None)
+        rate = self.rates_local.rate
+        swap_out = rate("swap_out", system.pop("swap_out"))
+        return Reading(
+            at=datetime.now(UTC), host=False, machine_label=None, cpu_count=psutil.cpu_count(),
+            **system, **gpu, memory_pressure_percent=None, swap_out_bytes_per_s=swap_out,
+            net_rx_bytes_per_s=rate("rx", rx), net_tx_bytes_per_s=rate("tx", tx),
         )
 
-    async def _probe(self, provider: Provider) -> tuple[ProviderHealth, list[LoadedModel]]:
-        client = get_llm_provider(provider)
-        health = await client.health()
-        loaded: list[LoadedModel] = []
-        if health.online:
-            try:
-                loaded = await client.running_models()
-            except ProviderError:
-                pass
-        return health, loaded
+    async def _loaded_on_primary(self) -> list[LoadedModel] | None:
+        if self.primary is None:
+            return None
+        try:
+            return await get_llm_provider(self.primary).running_models()
+        except ProviderError:
+            return None
 
-    async def _check_thresholds(
-        self, db: AsyncSession, sample: SystemSample, thresholds: dict[str, Thresholds]
-    ) -> None:
+    async def live_tick(self) -> None:
+        """Mesure en direct : gardée pour le prochain relevé et diffusée aux pages ouvertes."""
+        reading, loaded = await asyncio.gather(self.read_machine(), self._loaded_on_primary())
+        self.buffer.append(reading)
+        payload = {
+            **asdict(reading),
+            "at": reading.at.isoformat(),
+            "interval_seconds": self.live_interval,
+            "server": self.primary.name if self.primary else None,
+            "server_online": loaded is not None,
+            "loaded_models": [asdict(m) for m in loaded or []],
+        }
+        async with engine.connect() as conn:
+            await conn.execute(
+                text("SELECT pg_notify(:channel, :payload)"),
+                {"channel": LIVE_CHANNEL, "payload": json.dumps(payload)},
+            )
+            await conn.commit()
+
+    async def _check_thresholds(self, db: AsyncSession, sample: SystemSample, host: bool) -> None:
+        thresholds = thresholds_for(host)
         values = sample_values(sample)
         for key in ALERTED_METRICS:
             value = values[key]
@@ -288,7 +454,7 @@ class Monitor:
             if change is None:
                 continue
             metric = METRICS_BY_KEY[key]
-            shown = f"{value:.0f} °C" if metric.unit == "celsius" else f"{value:.0f} %"
+            shown = format_metric(value, metric.unit)
             if change == "ok":
                 await add_event(db, EventLevel.INFO, "machine", f"{metric.label} revenu(e) à la normale : {shown}.")
             else:
@@ -298,38 +464,31 @@ class Monitor:
                     EventLevel.ERROR if change == "critical" else EventLevel.WARNING,
                     "machine",
                     f"{metric.label} au-dessus du seuil {'critique' if change == 'critical' else 'd’attention'} "
-                    f"({shown}, seuil {limit:g}).",
+                    f"({shown}, seuil {format_metric(limit, metric.unit)}).",
                 )
 
     async def tick(self) -> None:
-        system = await asyncio.to_thread(read_system)
-        gpu = await asyncio.to_thread(self.gpu.read)
-        rx, tx = self._network_rate()
+        readings, self.buffer = self.buffer, []
+        machine = average_readings(readings) if readings else await self.read_machine()
 
         async with SessionLocal() as db:
             start = time.perf_counter()
             await db.execute(text("SELECT 1"))
             db_latency_ms = (time.perf_counter() - start) * 1000
-            jobs = dict(
-                (await db.execute(select(Job.status, func.count()).group_by(Job.status))).all()
-            )
             providers = (
                 await db.scalars(select(Provider).where(Provider.is_active.is_(True)))
             ).all()
-            thresholds = await load_thresholds(db)
+            self.primary = await db.scalar(select(Provider).where(Provider.is_primary.is_(True)))
 
-        probes = await asyncio.gather(*(self._probe(p) for p in providers))
+        probes = await asyncio.gather(*(probe(p) for p in providers))
 
         async with SessionLocal() as db:
-            sample = SystemSample(
-                **system,
-                **gpu,
-                net_rx_bytes_per_s=rx,
-                net_tx_bytes_per_s=tx,
-                db_latency_ms=db_latency_ms,
-                jobs_queued=jobs.get(JobStatus.QUEUED, 0),
-                jobs_running=jobs.get(JobStatus.RUNNING, 0),
-            )
+            values = asdict(machine)
+            for key in ("at", "host", "gpu_name"):
+                values.pop(key)
+            for key in ("cpu_percent", "mem_used_bytes", "mem_total_bytes", "disk_used_bytes", "disk_total_bytes"):
+                values[key] = values[key] or 0  # colonnes obligatoires
+            sample = SystemSample(**values, db_latency_ms=db_latency_ms)
             db.add(sample)
             for provider, (health, loaded) in zip(providers, probes, strict=True):
                 db.add(
@@ -354,7 +513,7 @@ class Monitor:
                 elif change == "up":
                     await add_event(db, EventLevel.INFO, provider.name, "Serveur de nouveau joignable.")
                 self.online[provider.id] = health.online
-            await self._check_thresholds(db, sample, thresholds)
+            await self._check_thresholds(db, sample, machine.host)
             await db.commit()
 
         if time.monotonic() - self.last_cleanup > CLEANUP_EVERY_SECONDS:
@@ -365,14 +524,11 @@ class Monitor:
         self.last_cleanup = time.monotonic()
         now = datetime.now(UTC)
         async with SessionLocal() as db:
-            await db.execute(delete(SystemSample).where(SystemSample.created_at < now - self.retention))
-            await db.execute(
-                delete(ProviderSample).where(ProviderSample.created_at < now - self.retention)
-            )
-            await db.execute(delete(LLMRequest).where(LLMRequest.created_at < now - EVENTS_RETENTION))
-            await db.execute(
-                delete(MonitoringEvent).where(MonitoringEvent.created_at < now - EVENTS_RETENTION)
-            )
+            for table, keep in (
+                (SystemSample, self.retention), (ProviderSample, self.retention),
+                (LLMRequest, EVENTS_RETENTION), (MonitoringEvent, EVENTS_RETENTION),
+            ):
+                await db.execute(delete(table).where(table.created_at < now - keep))
             await db.commit()
 
     async def run(self) -> None:
@@ -384,11 +540,18 @@ class Monitor:
             except Exception:  # noqa: BLE001 - base pas encore prête : on réessaie
                 logger.exception("Démarrage du monitoring impossible, nouvel essai dans 5 s")
                 await asyncio.sleep(5)
+        await asyncio.gather(
+            self._every(self.live_interval, self.live_tick, "Mesure en direct impossible"),
+            self._every(self.interval, self.tick, "Relevé de monitoring impossible"),
+        )
+
+    @staticmethod
+    async def _every(seconds: float, step: Any, error: str) -> None:
         while True:
             started = time.monotonic()
             try:
-                await self.tick()
-            except Exception:  # noqa: BLE001 - un relevé raté ne doit pas arrêter la boucle
-                logger.exception("Relevé de monitoring impossible")
-            # Rythme régulier, même si le relevé a pris un peu de temps
-            await asyncio.sleep(max(1.0, self.interval - (time.monotonic() - started)))
+                await step()
+            except Exception:  # noqa: BLE001 - une mesure ratée ne doit pas arrêter la boucle
+                logger.exception(error)
+            # Rythme régulier, même si la mesure a pris un peu de temps
+            await asyncio.sleep(max(0.5, seconds - (time.monotonic() - started)))

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -45,4 +45,7 @@ class ConversationUpdate(BaseModel):
 class SendMessageIn(BaseModel):
     content: str = Field(min_length=1, max_length=100_000)
     model_id: int | None = None  # None = modèle de la conversation, sinon modèle "Fort" par défaut
-    use_library: bool = True  # consulter la base de connaissances
+    use_library: bool = True  # base consultée ; ses passages ne servent que s'ils sont pertinents
+    # Internet (si SEARXNG_URL est configuré) : off ; always = cherche avant chaque réponse ;
+    # auto = le modèle décide lui-même (modèles compatibles « tools » d'au moins 7 milliards)
+    web: Literal["off", "auto", "always"] = "off"

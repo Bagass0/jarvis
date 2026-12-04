@@ -1,5 +1,6 @@
 import Box from '@mui/material/Box';
 import CircularProgress from '@mui/material/CircularProgress';
+import Container from '@mui/material/Container';
 import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
 
@@ -43,6 +44,20 @@ export default function App() {
         <Route path="/chat/:conversationId?" element={<ChatPage />} />
         <Route path="/library" element={<LibraryPage />} />
         <Route
+          path="/monitoring"
+          element={
+            <RequireRole role="superadmin">
+              <Box sx={{ flex: 1, overflowY: 'auto' }}>
+                <Container maxWidth="lg" sx={{ py: 3 }}>
+                  <Suspense fallback={loader}>
+                    <AdminMonitoringPage />
+                  </Suspense>
+                </Container>
+              </Box>
+            </RequireRole>
+          }
+        />
+        <Route
           path="/admin"
           element={
             <RequireRole role="admin">
@@ -69,14 +84,7 @@ export default function App() {
               </RequireRole>
             }
           />
-          <Route
-            path="monitoring"
-            element={
-              <RequireRole role="superadmin">
-                <AdminMonitoringPage />
-              </RequireRole>
-            }
-          />
+          <Route path="monitoring" element={<Navigate to="/monitoring" replace />} />
           <Route path="users" element={<AdminUsersPage />} />
         </Route>
       </Route>

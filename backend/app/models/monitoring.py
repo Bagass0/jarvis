@@ -33,7 +33,11 @@ class RequestStatus(StrEnum):
 
 
 class SystemSample(Base):
-    """Relevé de la machine (celle qui fait tourner Docker) et de la base."""
+    """Relevé de la machine et de la base : moyenne des mesures « en direct » de l'intervalle.
+
+    Machine mesurée : le Mac lui-même quand son agent de mesure répond (scripts/host_agent.py),
+    sinon celle qui fait tourner Docker (sur Mac : la machine virtuelle de Docker).
+    """
 
     __tablename__ = "monitoring_system_samples"
 
@@ -46,16 +50,18 @@ class SystemSample(Base):
     disk_total_bytes: Mapped[int] = mapped_column(BigInteger)
     swap_used_bytes: Mapped[int | None] = mapped_column(BigInteger)
     swap_total_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    swap_out_bytes_per_s: Mapped[float | None]  # écriture vers le swap (manque de RAM en cours)
+    memory_pressure_percent: Mapped[float | None]  # pression mémoire de macOS (agent du Mac)
     net_rx_bytes_per_s: Mapped[float | None]  # débit réseau entrant de la machine
     net_tx_bytes_per_s: Mapped[float | None]
-    # GPU NVIDIA (production) : None quand il n'y en a pas (ex : Mac)
+    # GPU NVIDIA, ou GPU du Mac via son agent : None quand il n'est pas mesuré
     gpu_util_percent: Mapped[float | None]
     gpu_mem_used_bytes: Mapped[int | None] = mapped_column(BigInteger)
     gpu_mem_total_bytes: Mapped[int | None] = mapped_column(BigInteger)
     gpu_temp_c: Mapped[float | None]
     db_latency_ms: Mapped[float | None]
-    jobs_queued: Mapped[int] = mapped_column(default=0)
-    jobs_running: Mapped[int] = mapped_column(default=0)
+    machine_label: Mapped[str | None] = mapped_column(String(150))  # ex : « Mac mini · Apple M2 · 16 Go »
+    cpu_count: Mapped[int | None]
 
 
 class ProviderSample(Base):
@@ -97,22 +103,6 @@ class LLMRequest(Base):
     tokens_per_second: Mapped[float | None]  # vitesse de génération mesurée par Ollama
     load_ms: Mapped[float | None]  # temps de chargement du modèle en mémoire
     error: Mapped[str | None] = mapped_column(Text)
-
-
-class MonitoringThreshold(Base):
-    """Seuils « Attention » / « Critique » d'une mesure, réglés par un superAdmin.
-
-    Absent = valeurs par défaut du catalogue (app/services/metrics_catalog.py).
-    """
-
-    __tablename__ = "monitoring_thresholds"
-
-    key: Mapped[str] = mapped_column(String(50), primary_key=True)
-    warning: Mapped[float | None]
-    critical: Mapped[float | None]
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
 
 
 class MonitoringEvent(Base):

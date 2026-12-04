@@ -49,6 +49,16 @@ class Settings(BaseSettings):
     monitoring_retention_days: int = 90  # durée de conservation des relevés
     # /proc de la machine hôte monté dans le worker (ex : /host/proc) : sert au débit réseau
     host_proc_path: str | None = None
+    # Agent de mesure du Mac (make host-agent) : vrai GPU, mémoire et processeur du Mac
+    host_agent_url: str | None = None
+    monitoring_live_seconds: float = 2  # fréquence des mesures en direct
+
+    # --- Recherche sur Internet (bouton « Internet » du chat). Vide = désactivée.
+    searxng_url: str | None = None  # moteur SearXNG du docker-compose : http://searxng:8080
+
+    # --- Export des réponses en PDF / Word (en-tête, pied de page, titres) ---
+    export_brand: str = "Jarvis"  # ex. : le nom de l'agence
+    export_color: str = Field("#2563eb", pattern=r"^#[0-9A-Fa-f]{6}$")  # couleur principale
 
     # --- Base de connaissances (RAG) ---
     documents_dir: str = "/data/documents"  # fichiers envoyés (volume Docker)

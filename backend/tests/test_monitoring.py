@@ -2,11 +2,19 @@ from datetime import UTC, datetime, timedelta
 
 from app.schemas.monitoring import MetricOut, ModelFitOut
 from app.services.capacity import compute_verdict, model_fit, worst
-from app.services.metrics_catalog import METRICS_BY_KEY, Thresholds
-from app.services.monitoring import AlertTracker, human_duration, provider_transition
+from app.services.metrics_catalog import METRICS_BY_KEY, MetricDef, thresholds_for
+from app.services.monitoring import (
+    AlertTracker,
+    RateMeter,
+    Reading,
+    average_readings,
+    human_duration,
+    provider_transition,
+    sustained_samples,
+)
 from app.services.monitoring_queries import RANGES, bucket_start, time_buckets
 
-SPEED = Thresholds(direction="below", warning=10, critical=5)
+SPEED = MetricDef("speed", "llm", "Vitesse", "tok/s", "", "below", 10, 5)
 
 
 def test_provider_transition() -> None:
@@ -17,7 +25,7 @@ def test_provider_transition() -> None:
 
 
 def test_thresholds_both_directions() -> None:
-    memory = Thresholds(direction="above", warning=80, critical=90)
+    memory = MetricDef("memory", "machine", "Mémoire", "%", "", "above", 80, 90)
     assert [memory.status(v) for v in (50, 80, 95, None)] == ["ok", "warning", "critical", "unknown"]
     assert [SPEED.status(v) for v in (20, 8, 3)] == ["ok", "warning", "critical"]
     assert memory.within(79) and not memory.within(85)
@@ -29,6 +37,50 @@ def test_alert_needs_three_consecutive_samples() -> None:
     assert tracker.update("ok") is None  # … ne déclenche rien
     assert [tracker.update("warning") for _ in range(3)] == [None, None, "warning"]
     assert [tracker.update("ok") for _ in range(3)] == [None, None, "ok"]
+
+
+def test_gpu_alert_ignores_a_single_answer() -> None:
+    # Le GPU est à ~100 % pendant chaque réponse : une réponse d'une minute n'alerte pas
+    tracker = AlertTracker(required=sustained_samples(METRICS_BY_KEY["gpu_util"], 10))
+    assert tracker.required == 30  # 5 min à un relevé toutes les 10 s
+    assert all(tracker.update("critical") is None for _ in range(6))
+    assert tracker.update("ok") is None and tracker.level == "ok"
+
+
+def _reading(cpu: float | None, mem: int, *, host: bool = True) -> Reading:
+    return Reading(
+        at=datetime.now(UTC), host=host, machine_label="Mac", cpu_count=8, cpu_percent=cpu,
+        mem_used_bytes=mem, mem_total_bytes=100, swap_used_bytes=None, swap_total_bytes=None,
+        swap_out_bytes_per_s=None, memory_pressure_percent=None,
+        disk_used_bytes=1, disk_total_bytes=2, net_rx_bytes_per_s=None, net_tx_bytes_per_s=None,
+        gpu_util_percent=cpu, gpu_mem_used_bytes=None, gpu_mem_total_bytes=None, gpu_temp_c=None,
+        gpu_name=None,
+    )
+
+
+def test_history_sample_averages_live_readings() -> None:
+    summary = average_readings([_reading(10, 40), _reading(None, 45), _reading(50, 50)])
+    assert summary.cpu_percent == 30 and summary.gpu_util_percent == 30  # charge : moyenne
+    assert summary.mem_used_bytes == 50  # mémoire : dernière valeur
+    # Mesures d'une autre machine (agent du Mac arrêté puis relancé) : pas mélangées
+    assert average_readings([_reading(90, 1, host=False), _reading(20, 1)]).cpu_percent == 20
+
+
+def test_rate_meter() -> None:
+    meter = RateMeter()
+    assert meter.rate("rx", 1000) is None  # premier compteur : pas encore de débit
+    meter.previous["rx"] = (meter.previous["rx"][0] - 2, 1000)  # 2 s plus tôt
+    assert 900 < (meter.rate("rx", 3000) or 0) <= 1000
+    assert meter.rate("rx", None) is None and "rx" not in meter.previous
+
+
+def test_swap_and_memory_thresholds() -> None:
+    linux, mac = thresholds_for(False), thresholds_for(True)
+    assert linux["memory"].status(97) == "critical"
+    assert mac["memory"].status(97) == "ok"  # sur Mac, c'est la pression mémoire qui compte
+    assert mac["memory_pressure"].status(85) == "warning"
+    assert linux["swap"].status(10**10) == "ok"  # swap occupé : simple information
+    assert linux["swap_activity"].status(0) == "ok" and linux["swap_activity"].status(20 * 1024**2) == "critical"
 
 
 def test_model_fit_verdicts() -> None:
@@ -46,8 +98,7 @@ def _metric(key: str, **values: object) -> MetricOut:
     base = dict(
         key=key, section=definition.section, label=definition.label, unit=definition.unit,
         description="", direction=definition.direction, warning=definition.warning,
-        critical=definition.critical, default_warning=definition.warning,
-        default_critical=definition.critical, available=True, value=None, value_kind="current",
+        critical=definition.critical, available=True, value=None, value_kind="current",
         average=None, extreme=None, status="ok", within_pct=100.0, series=[],
     )
     base.update(values)
@@ -70,7 +121,7 @@ def test_verdict_flags_heavy_model_and_cpu_docker() -> None:
     heavy = ModelFitOut(
         provider_id=1, provider_name="Ollama Mac (GPU)", tag="gemma4:12b", display_name="Gemma 4 12B",
         size_bytes=8_000_000_000, gpu_share=0.6, requests=3, errors=0, avg_tokens_per_second=6.0,
-        avg_ttft_ms=2000, avg_load_ms=None, status="warning", verdict="Limite",
+        avg_ttft_ms=2000, status="warning", verdict="Limite",
         reasons=["40 % du modèle déborde sur le processeur, ce qui le ralentit."],
     )
     verdict = compute_verdict({}, [heavy], True, True, 5)

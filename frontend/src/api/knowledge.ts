@@ -50,15 +50,27 @@ export interface SearchHit {
   keyword: boolean;
 }
 
-/** Source citée dans une réponse du chat ([1], [2]…). */
-export interface Source {
+/** Source citée dans une réponse du chat ([1], [2]…) : un document… */
+export interface DocumentSource {
   n: number;
+  kind?: 'document';
   document_id: number;
   name: string;
   path: string;
   location: string;
   scope: 'library' | 'conversation';
 }
+
+/** … ou une page trouvée sur Internet. */
+export interface WebSource {
+  n: number;
+  kind: 'web';
+  name: string; // titre de la page
+  url: string;
+  site: string;
+}
+
+export type Source = DocumentSource | WebSource;
 
 /** Fichier à envoyer, avec son chemin relatif (envoi de dossiers). */
 export interface FileToSend {

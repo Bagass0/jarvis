@@ -1,0 +1,25 @@
+# SearXNG : moteur de recherche du bouton « Internet » du chat.
+# Il interroge plusieurs moteurs (Google, Bing, DuckDuckGo, Brave…) et renvoie les résultats au
+# backend de Jarvis, au format JSON. Aucun compte, aucune clé.
+# Il n'est joignable que par le backend (aucun port ouvert) : pas d'instance publique.
+use_default_settings: true
+
+general:
+  instance_name: "Jarvis"
+  # Wikipédia et Wikidata exigent une adresse de contact (politique de Wikimedia) :
+  # SEARXNG_CONTACT_URL=mailto:... dans .env pour les activer. Sinon, ils restent désactivés.
+
+search:
+  safe_search: 0
+  default_lang: "fr"
+  formats: [html, json] # json : utilisé par Jarvis
+
+server:
+  # Sert uniquement à signer les cookies de l'interface SearXNG, inaccessible depuis l'extérieur.
+  secret_key: "jarvis-searxng-instance-interne"
+  limiter: false # pas d'anti-abus : seul le backend l'interroge
+  public_instance: false
+  image_proxy: false
+
+outgoing:
+  request_timeout: 3.0 # un moteur trop lent est ignoré plutôt que de faire attendre la réponse
