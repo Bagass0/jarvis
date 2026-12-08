@@ -36,8 +36,6 @@ export interface Metric {
 
 export interface LoadedModelInfo {
   tag: string;
-  size_bytes: number;
-  vram_bytes: number;
 }
 
 export interface ProviderCard {
@@ -55,20 +53,11 @@ export interface ProviderCard {
   latency_series: (number | null)[];
 }
 
-export interface GpuServer {
-  provider_id: number;
-  provider_name: string;
-  is_primary: boolean;
-  metrics: Metric[]; // gpu_activity, gpu_vram
-}
-
 export interface ModelFit {
   provider_id: number;
   provider_name: string;
   tag: string;
   display_name: string | null;
-  size_bytes: number | null;
-  gpu_share: number | null;
   requests: number;
   errors: number;
   avg_tokens_per_second: number | null;
@@ -126,8 +115,7 @@ export interface Dashboard {
   health: Health;
   metrics: Metric[];
   providers: ProviderCard[];
-  provider_latency: ThresholdInfo; // seuils du temps de réponse des serveurs Ollama
-  gpu_servers: GpuServer[]; // serveurs dont les modèles tournent sur un GPU (vu par Ollama)
+  provider_latency: ThresholdInfo; // seuils du temps de réponse des serveurs de modèles
   models: ModelFit[];
   verdict: Verdict;
 }
@@ -170,7 +158,7 @@ export interface LiveReading {
   gpu_temp_c: number | null;
   gpu_name: string | null;
   interval_seconds: number;
-  server: string | null; // serveur Ollama utilisé par Jarvis
+  server: string | null; // serveur de modèles utilisé par Jarvis
   server_online: boolean;
   loaded_models: LoadedModelInfo[];
 }

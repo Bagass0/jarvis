@@ -1,13 +1,11 @@
 import Autocomplete from '@mui/material/Autocomplete';
 import Button from '@mui/material/Button';
-import Checkbox from '@mui/material/Checkbox';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
 import Divider from '@mui/material/Divider';
 import FormControlLabel from '@mui/material/FormControlLabel';
-import Link from '@mui/material/Link';
 import MenuItem from '@mui/material/MenuItem';
 import Stack from '@mui/material/Stack';
 import Switch from '@mui/material/Switch';
@@ -19,14 +17,13 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { createAdminModel, fetchInstalledModels, updateAdminModel } from '../../api/endpoints';
 import type { AdminModel, ModelCategory, ModelParams, Provider } from '../../api/types';
 import { errorMessage, useNotify } from '../../stores/notify';
-import { formatBytes } from '../../utils/format';
 
 interface Props {
   open: boolean;
   model: AdminModel | null; // null = création
   providers: Provider[];
   onClose: () => void;
-  onSaved: (model: AdminModel, pullNow: boolean) => void;
+  onSaved: (model: AdminModel) => void;
 }
 
 type ThinkChoice = 'auto' | 'on' | 'off';
@@ -39,10 +36,8 @@ interface FormState {
   category: ModelCategory;
   temperature: string;
   numCtx: string;
-  keepAlive: string;
   think: ThinkChoice;
   isEnabled: boolean;
-  pullNow: boolean;
 }
 
 const CATEGORY_LABEL: Record<ModelCategory, string> = {
@@ -62,10 +57,8 @@ function initialState(model: AdminModel | null, providers: Provider[]): FormStat
     category: model?.category ?? 'chat',
     temperature: p.temperature?.toString() ?? '',
     numCtx: p.num_ctx?.toString() ?? '',
-    keepAlive: p.keep_alive ?? '',
     think: p.think == null ? 'auto' : p.think ? 'on' : 'off',
     isEnabled: model?.is_enabled ?? true,
-    pullNow: true,
   };
 }
 
@@ -75,7 +68,6 @@ function toParams(form: FormState): ModelParams {
   return {
     temperature: num(form.temperature, Number.parseFloat),
     num_ctx: num(form.numCtx, (v) => Number.parseInt(v, 10)),
-    keep_alive: form.keepAlive.trim() || null,
     think: form.think === 'auto' ? null : form.think === 'on',
   };
 }
@@ -92,7 +84,7 @@ export default function ModelFormDialog({ open, model, providers, onClose, onSav
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
 
-  // Modèles déjà présents sur le serveur, pas encore déclarés dans Jarvis → suggestions
+  // Modèles servis par le serveur, pas encore déclarés dans Jarvis → suggestions
   const installed = useQuery({
     queryKey: ['admin', 'installed', form.providerId],
     queryFn: () => fetchInstalledModels(Number(form.providerId)),
@@ -125,7 +117,7 @@ export default function ModelFormDialog({ open, model, providers, onClose, onSav
     },
     onSuccess: (saved) => {
       notify(isEdit ? 'Modèle mis à jour.' : `Modèle « ${saved.display_name} » ajouté.`, 'success');
-      onSaved(saved, !isEdit && form.pullNow && saved.installed === false);
+      onSaved(saved);
     },
     onError: (err) => notify(errorMessage(err), 'error'),
   });
@@ -163,12 +155,11 @@ export default function ModelFormDialog({ open, model, providers, onClose, onSav
                   onInputChange={(_, value) => set('tag', value)}
                   renderOption={(props, option) => {
                     const { key, ...rest } = props;
-                    const size = suggestions.find((s) => s.tag === option)?.size_bytes;
                     return (
                       <li key={key} {...rest}>
                         {option}
                         <Typography variant="caption" color="text.secondary" sx={{ ml: 'auto' }}>
-                          déjà installé · {formatBytes(size)}
+                          servi par ce serveur
                         </Typography>
                       </li>
                     );
@@ -176,17 +167,11 @@ export default function ModelFormDialog({ open, model, providers, onClose, onSav
                   renderInput={(params) => (
                     <TextField
                       {...params}
-                      label="Tag Ollama"
+                      label="Nom du modèle servi"
                       required
-                      placeholder="ex : qwen3.5:9b"
+                      placeholder="ex : gemma-4-31b"
                       helperText={
-                        <>
-                          Le nom exact du modèle sur{' '}
-                          <Link href="https://ollama.com/library" target="_blank" rel="noreferrer">
-                            ollama.com/library
-                          </Link>
-                          . Capacités et taille de contexte sont détectées automatiquement.
-                        </>
+                        'Le nom servi par vLLM (--served-model-name). Capacités : catalogue ; contexte : détecté sur le serveur.'
                       }
                     />
                   )}
@@ -222,7 +207,7 @@ export default function ModelFormDialog({ open, model, providers, onClose, onSav
 
             <Divider textAlign="left">
               <Typography variant="caption" color="text.secondary">
-                Réglages d'inférence (vide = valeur par défaut d'Ollama)
+                Réglages d'inférence (vide = valeur par défaut du modèle)
               </Typography>
             </Divider>
 
@@ -248,13 +233,6 @@ export default function ModelFormDialog({ open, model, providers, onClose, onSav
             </Stack>
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
               <TextField
-                label="Garder en mémoire"
-                value={form.keepAlive}
-                onChange={(e) => set('keepAlive', e.target.value)}
-                helperText="ex : 10m, 1h, -1 (toujours)"
-                fullWidth
-              />
-              <TextField
                 select
                 label="Raisonnement"
                 value={form.think}
@@ -275,14 +253,6 @@ export default function ModelFormDialog({ open, model, providers, onClose, onSav
                 }
                 label="Disponible pour les utilisateurs"
               />
-              {!isEdit && (
-                <FormControlLabel
-                  control={
-                    <Checkbox checked={form.pullNow} onChange={(e) => set('pullNow', e.target.checked)} />
-                  }
-                  label="Télécharger maintenant s'il n'est pas encore sur le serveur"
-                />
-              )}
             </Stack>
           </Stack>
         </DialogContent>

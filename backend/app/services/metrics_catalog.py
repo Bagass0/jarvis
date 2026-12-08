@@ -67,7 +67,7 @@ METRICS: tuple[MetricDef, ...] = (
     MetricDef("disk", "machine", "Espace disque", "percent",
               "Disque des modèles téléchargés et des données.", "above", 85, 95),
     MetricDef("network", "machine", "Réseau", "bytes_per_s",
-              "Débit entrant + sortant de la machine (téléchargements de modèles, utilisateurs)."),
+              "Débit entrant + sortant de la machine (recherches sur Internet, utilisateurs, NAS)."),
     # --- GPU mesuré directement : NVIDIA (Linux), ou puce Apple via l'agent du Mac
     MetricDef("gpu_util", "gpu", "Utilisation du GPU", "percent",
               "Part du temps où le GPU calcule, mesurée sur le GPU lui-même. ~100 % pendant "
@@ -75,21 +75,13 @@ METRICS: tuple[MetricDef, ...] = (
               "dernières minutes : au-dessus, le GPU ne suffit plus et les demandes attendent.",
               "above", 90, 98, sustain=timedelta(minutes=5)),
     MetricDef("gpu_memory", "gpu", "Mémoire utilisée par le GPU", "percent",
-              "Part de la mémoire du GPU occupée, surtout par le modèle d'IA chargé. Pleine n'est "
-              "pas un problème ; un modèle qui ne tient pas déborde sur le processeur (voir "
-              "« Modèles »). Sur Mac, pas de mémoire vidéo séparée : le GPU prend sa mémoire dans "
-              "la RAM, et le pourcentage porte sur toute la RAM du Mac."),
+              "Part de la mémoire du GPU occupée, surtout par les modèles d'IA servis. Pleine n'est "
+              "pas un problème : vLLM réserve d'avance la part fixée au lancement (poids + "
+              "conversations en cours). Sur Mac, pas de mémoire vidéo séparée : le GPU prend sa "
+              "mémoire dans la RAM, et le pourcentage porte sur toute la RAM du Mac."),
     MetricDef("gpu_temp", "gpu", "Température GPU", "celsius",
               "Au-delà de ~85 °C, le GPU ralentit pour se protéger. Non mesurée sur Mac.",
               "above", 83, 90),
-    # --- GPU vu par Ollama (par serveur) : quand le GPU n'est pas mesuré directement
-    MetricDef("gpu_activity", "gpu", "Activité estimée du GPU", "percent",
-              "Estimation, faute de mesure directe du GPU : part du temps passé à générer des "
-              "réponses (chargement compris). Au-delà de 70 % en continu, les demandes "
-              "commencent à attendre leur tour.", "above", 70, 90),
-    MetricDef("gpu_vram", "gpu", "Modèles en mémoire GPU", "bytes",
-              "Mémoire GPU occupée par les modèles chargés, telle que rapportée par Ollama. "
-              "Un modèle qui ne tient pas entièrement déborde sur le processeur (voir « Modèles »)."),
     # --- IA : ce que vivent les utilisateurs
     MetricDef("ttft", "ia", "Délai avant le 1er mot", "ms",
               "Temps entre l'envoi d'un message et le premier mot affiché : chargement du modèle "
@@ -103,9 +95,9 @@ METRICS: tuple[MetricDef, ...] = (
     MetricDef("requests", "ia", "Requêtes", "count", "Nombre de réponses générées."),
     MetricDef("db_latency", "ia", "Base de données", "ms",
               "Temps de réponse de PostgreSQL.", "above", 100, 500),
-    # --- Serveurs Ollama (seuil commun à tous les serveurs)
-    MetricDef("ollama_latency", "serveurs", "Temps de réponse d'Ollama", "ms",
-              "Temps de réponse du serveur Ollama à une requête simple.", "above", 200, 1000),
+    # --- Serveurs de modèles (seuil commun à tous les serveurs)
+    MetricDef("provider_latency", "serveurs", "Temps de réponse du serveur de modèles", "ms",
+              "Temps de réponse des instances vLLM à une requête simple.", "above", 200, 1000),
 )
 METRICS_BY_KEY = {m.key: m for m in METRICS}
 

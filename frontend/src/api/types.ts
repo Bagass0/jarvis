@@ -44,8 +44,18 @@ export interface ModelParams {
   temperature?: number | null;
   top_p?: number | null;
   num_ctx?: number | null;
-  keep_alive?: string | null;
   think?: boolean | null;
+}
+
+/** Lancement d'un modèle de chat sur la machine (Administration › Modèles). */
+export interface LaunchStatus {
+  available: boolean; // lancement possible sur cette machine
+  machine_memory_gb: number | null; // mémoire utilisable par les modèles (GPU NVIDIA, ou le Mac)
+  state: 'starting' | 'ready' | 'error' | null;
+  names: string[]; // noms servis par le modèle lancé
+  weights: string | null;
+  message: string; // dernière ligne utile du journal (téléchargement, chargement, erreur)
+  since: number | null; // début de l'état, en secondes Unix
 }
 
 export interface AdminModel extends ChatModel {
@@ -56,7 +66,8 @@ export interface AdminModel extends ChatModel {
   is_default_strong: boolean;
   is_default_fast: boolean;
   is_default_embedding: boolean;
-  size_bytes: number | null;
+  launchable: boolean; // « Lancer sur cette machine » possible
+  memory_gb: number | null; // mémoire qu'il demande sur cette machine
 }
 
 export interface ModelCreatePayload {
@@ -84,26 +95,23 @@ export interface MissingModel {
 export interface Provider {
   id: number;
   name: string;
-  kind: 'ollama';
+  kind: 'vllm';
   base_url: string;
   description: string;
   is_active: boolean;
   is_primary: boolean; // serveur utilisé par Jarvis
-  config_key: 'docker' | 'host' | null; // non null = géré par la configuration (.env)
+  config_key: 'vllm' | null; // non null = géré par la configuration (.env)
   created_at: string;
   online: boolean | null;
   version: string | null;
   error: string | null;
   installed_count: number | null;
-  installed_models: InstalledModel[] | null; // modèles téléchargés sur CE serveur (chacun a les siens)
-  installed_bytes: number | null;
-  storage: string; // où ce serveur range ses modèles
-  missing_models: MissingModel[] | null; // modèles activés pas encore téléchargés
+  installed_models: ServerModel[] | null; // modèles servis par CE serveur
+  missing_models: MissingModel[] | null; // modèles activés que ce serveur ne sert pas
 }
 
-export interface InstalledModel {
+export interface ServerModel {
   tag: string;
-  size_bytes: number;
 }
 
 export interface ActivationResult {
@@ -111,26 +119,8 @@ export interface ActivationResult {
   moved: number;
 }
 
-export type DownloadStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
-
-export interface Download {
-  id: number;
-  status: DownloadStatus;
-  provider_id: number;
-  provider_name: string;
-  tag: string;
-  model_id: number | null;
-  step: string;
-  completed: number | null;
-  total: number | null;
-  error: string | null;
-  created_at: string;
-  finished_at: string | null;
-}
-
 export interface InstalledModel {
   tag: string;
-  size_bytes: number;
   registered: boolean;
 }
 
@@ -140,6 +130,7 @@ export interface Conversation {
   model_id: number | null;
   created_at: string;
   updated_at: string;
+  pinned_at: string | null; // épinglée en haut de la liste
 }
 
 export interface Message {
@@ -149,7 +140,15 @@ export interface Message {
   thinking: string | null;
   model_tag: string | null;
   sources?: Source[] | null; // documents cités ([1], [2]…)
+  files?: GeneratedFile[] | null; // fichiers fabriqués par Jarvis
+  generating?: boolean; // réponse encore en cours d'écriture (contenu partiel)
   created_at: string;
+}
+
+/** Fichier fabriqué par Jarvis dans une réponse (téléchargé via …/messages/{id}/files/{n}). */
+export interface GeneratedFile {
+  format: 'pdf' | 'docx' | 'xlsx' | 'pptx';
+  title: string;
 }
 
 export interface ConversationDetail extends Conversation {
@@ -160,6 +159,7 @@ export interface ConversationDetail extends Conversation {
 export type ChatEvent =
   | { type: 'start'; model: { id: number; tag: string; display_name: string }; title: string }
   | { type: 'sources'; sources: Source[] }
+  | { type: 'files'; files: GeneratedFile[] }
   | { type: 'notice'; message: string }
   | { type: 'status'; message: string } // étape avant le 1er mot (chargement, lecture…)
   | { type: 'thinking'; content: string }

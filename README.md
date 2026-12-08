@@ -1,8 +1,9 @@
 # Jarvis
 
 **Ton IA personnelle, 100 % locale.** Jarvis est une application web de chat qui s'appuie sur des
-modèles de langage (LLM) gratuits et téléchargeables, exécutés sur ta propre machine grâce à
-[Ollama](https://ollama.com). Aucune donnée ne quitte ton ordinateur ou ton serveur.
+modèles de langage (LLM) ouverts, exécutés sur ta propre machine par [vLLM](https://docs.vllm.ai)
+(vllm-metal sur Mac, vLLM avec GPU NVIDIA sur Linux). Aucune donnée ne quitte ton ordinateur ou ton
+serveur.
 
 > 📐 L'architecture technique détaillée est décrite dans [tech.md](tech.md).
 
@@ -11,7 +12,7 @@ modèles de langage (LLM) gratuits et téléchargeables, exécutés sur ta propr
 ## Sommaire
 
 - [Fonctionnalités](#fonctionnalités)
-- [Démarrage rapide](#démarrage-rapide) · [Mode GPU sur Mac](#sur-mac--le-mode-gpu-fortement-recommandé)
+- [Démarrage rapide](#démarrage-rapide) · [Les modèles sur le Mac de développement](#les-modèles-sur-le-mac-de-développement)
 - [Utiliser Jarvis](#utiliser-jarvis)
 - [Base de connaissances et pièces jointes](#base-de-connaissances-et-pièces-jointes)
 - [Les modèles](#les-modèles)
@@ -28,17 +29,17 @@ modèles de langage (LLM) gratuits et téléchargeables, exécutés sur ta propr
 | | Disponible |
 |---|---|
 | 💬 **Chat en streaming** : la réponse s'affiche mot par mot, avec rendu Markdown (code, tableaux…) | ✅ |
-| 🧠 **Boutons Fort / Rapide** : le modèle le plus puissant ou le plus réactif, en un clic | ✅ |
+| 🧠 **Rapide par défaut, Fort dans la liste** : un modèle réactif pour tout, le plus puissant au choix ; bouton **Réflexion** pour faire raisonner le modèle avant de répondre | ✅ |
 | 🎛️ **Choix libre du modèle** pour chaque conversation | ✅ |
 | 💡 **Raisonnement visible** des modèles « thinking » (bloc dépliable) | ✅ |
 | 🌐 **Recherche sur Internet** (bouton « Internet » du chat) : pages lues et citées, via un moteur auto-hébergé (SearXNG), sans compte ni clé | ✅ |
-| 📤 **Export d'une réponse en PDF ou Word**, aux couleurs de l'agence (nom, couleur) | ✅ |
+| ✏️ **Actions sur les messages** (comme dans Claude) : copier, modifier une question, relancer une réponse, nouvelle conversation à partir d'un message | ✅ |
+| 📎 **Fichiers fabriqués à la demande** (« fais-moi un Excel du budget, en-tête vert ») : Word, PDF, Excel, PowerPoint, avec les caractéristiques demandées (police, couleurs, paysage, page de garde, pied de page…), présentés sous la réponse comme dans Claude (une carte par fichier, « Tout télécharger ») | ✅ |
 | 🗂️ **Historique des conversations** par utilisateur | ✅ |
-| 🛠️ **Interface superAdmin** : ajouter, télécharger, régler et activer des modèles sans toucher au code | ✅ |
-| 🔀 **Bascule de serveur en un clic** : Ollama dans Docker ou Ollama du Mac (GPU) | ✅ |
+| 🛠️ **Interface superAdmin** : déclarer, régler et activer des modèles sans toucher au code | ✅ |
 | 📈 **Monitoring** (superAdmin) : processeur, mémoire, GPU et réseau **en direct** (toutes les 2 s), santé, ressources de la machine avec seuils fixes (pression mémoire sur Mac, écriture du swap), adéquation de chaque modèle, verdict « faut-il faire évoluer la machine ? », historique 90 jours | ✅ |
-| ⬇️ **Téléchargement des modèles en arrière-plan**, qui continue même si la page est fermée | ✅ |
-| 🖥️ **Plusieurs serveurs Ollama** (ex. : le Mac + un PC avec une bonne carte graphique) | ✅ |
+| ⚡ **Moteur vLLM** : plusieurs utilisateurs servis en parallèle, sur le GPU (Mac ou NVIDIA) | ✅ |
+| 🖥️ **Plusieurs serveurs de modèles** (ex. : le Mac + un serveur GPU), bascule en un clic | ✅ |
 | 👥 **Comptes et rôles** (utilisateur, admin, superAdmin) | ✅ |
 | 🌓 Thème clair / sombre, interface responsive (mobile) | ✅ |
 | 📚 **Base de connaissances** (RAG) : glisse tes fichiers et dossiers, Jarvis s'en sert pour répondre et cite ses sources | ✅ |
@@ -49,12 +50,14 @@ modèles de langage (LLM) gratuits et téléchargeables, exécutés sur ta propr
 
 ## Démarrage rapide
 
-**Seul prérequis : [Docker Desktop](https://www.docker.com/products/docker-desktop/).**
-Tout le reste (base de données, Ollama, backend, worker, frontend) est fourni par le projet.
+**Prérequis : [Docker Desktop](https://www.docker.com/products/docker-desktop/)**, et pour les
+modèles un Mac à puce Apple (vllm-metal) ou une machine avec GPU NVIDIA (vLLM).
+La base de données, le backend, le worker et le frontend sont fournis par le projet, dans Docker.
 
 ```bash
 git clone <ce dépôt> jarvis && cd jarvis
-docker compose up -d          # ou : make dev
+make dev                      # ou : docker compose up -d
+make vllm                     # Mac : lance les modèles (instances vllm-metal, vllm/mac-16go.conf)
 ```
 
 1. Ouvre **http://localhost:5173** et connecte-toi :
@@ -63,14 +66,13 @@ docker compose up -d          # ou : make dev
    |---|---|
    | `admin@jarvis.local` | `jarvis-admin` |
 
-2. Va dans **Administration › Serveurs** :
-   - choisis le **serveur utilisé par Jarvis** (sur Mac, voir [le mode GPU](#sur-mac--le-mode-gpu-fortement-recommandé)) ;
-   - clique sur **Les télécharger** pour récupérer les modèles par défaut (~11 Go la première
-     fois). Le téléchargement se fait en arrière-plan : tu peux fermer la page.
-3. Le chat est prêt dès que les modèles sont téléchargés.
+2. **Administration › Serveurs** montre le serveur « vLLM » et les modèles qu'il sert. Les modèles du
+   catalogue apparaissent tout seuls dans **Administration › Modèles** dès que leur instance tourne.
+3. Le chat est prêt dès que les instances vLLM répondent (premier lancement : les poids se
+   téléchargent depuis Hugging Face, quelques minutes).
 
-Pour arrêter : `docker compose down` (ou `make down`). Les conversations, les documents et les
-modèles sont conservés.
+Pour arrêter : `docker compose down` (ou `make down`). Les conversations et les documents sont
+conservés.
 
 Aucun fichier de configuration n'est nécessaire. Pour changer un port ou un mot de passe :
 `cp .env.example .env`, puis décommente les lignes voulues.
@@ -80,41 +82,28 @@ Aucun fichier de configuration n'est nécessaire. Pour changer un port ou un mot
 
 Documentation interactive de l'API (dev uniquement) : **http://localhost:8000/api/docs**
 
-### Sur Mac : le mode GPU (fortement recommandé)
+### Les modèles sur le Mac de développement
 
-Dans Docker, **Ollama n'a pas accès au GPU d'un Mac** : Docker y tourne dans une machine virtuelle
-Linux qui ne voit pas la puce graphique d'Apple
-([explication détaillée](tech.md#81-le-problème-du-gpu-sur-mac)). Les modèles tournent alors sur le
-processeur, ce qui est **très lent**. Mesures sur un Mac M2 :
+Dans Docker, un Mac **n'a pas accès à son GPU** : Docker y tourne dans une machine virtuelle Linux
+qui ne voit pas la puce graphique d'Apple ([explication détaillée](tech.md#81-le-problème-du-gpu-sur-mac)).
+Les modèles tournent donc **hors de Docker**, dans vllm-metal (vLLM pour Mac, GPU Metal), lancé
+par `make vllm` :
 
-| | Ollama dans Docker (CPU) | Ollama installé sur le Mac (GPU) |
-|---|---|---|
-| Petit modèle 0,8 B | ~5 tokens/s (mesuré) | très rapide |
-| « Rapide » 4 B | ~1 à 1,5 tokens/s (estimé) | ~25 tokens/s |
-| « Fort » 9 B | < 1 token/s (estimé) : inutilisable | ~12 à 18 tokens/s |
+- une instance par modèle, décrite dans un fichier de `vllm/` : `vllm/mac-16go.conf` pour le Mac de
+  développement (Qwen 3.5 9B + vectorisation), `vllm/mac-96go.conf` pour le Mac Studio de
+  production ;
+- les instances démarrent avec la session du Mac (LaunchAgent) ; journaux : `make vllm-logs` ;
+  arrêt : `make vllm-remove` ;
+- Jarvis les joint par `VLLM_URLS` (par défaut `http://host.docker.internal:8101,…:8102`) ;
+- **changer de modèle de chat sans toucher aux fichiers** : Administration › Modèles, menu **⋮** d'un
+  modèle grisé › **Lancer sur cette machine**. Il remplace le modèle de chat en cours (arrêté, pas
+  supprimé : on peut le relancer de la même façon) ; ses fichiers se téléchargent au premier
+  lancement ; un bandeau suit l'avancement. Si la machine manque de mémoire, Jarvis prévient mais
+  laisse lancer quand même. Même chose sur un serveur NVIDIA.
 
-Jarvis propose donc deux serveurs, et **le choix se fait dans l'interface**
-(Administration › Serveurs) :
-
-| Serveur | Où tourne Ollama | Sur Mac |
-|---|---|---|
-| **Ollama Docker** | dans un conteneur, fourni par le projet | marche tout de suite, mais lent |
-| **Ollama Mac (GPU)** | l'application Ollama installée sur le Mac | rapide, à installer une fois |
-
-Pour passer en mode GPU :
-
-1. Installe [Ollama pour Mac](https://ollama.com/download) et ouvre-le (icône de lama dans la barre
-   de menu). C'est la seule installation en plus de Docker Desktop.
-2. Dans **Administration › Serveurs**, clique sur **Actualiser** : « Ollama Mac (GPU) » passe
-   « En ligne ».
-3. Clique dessus pour basculer, puis sur **Les télécharger**.
-
-Tu peux revenir sur « Ollama Docker » à tout moment, de la même façon. Les modèles déjà téléchargés
-sur un serveur y restent.
-
-> 🐧 Sur un PC Linux avec GPU NVIDIA, Ollama dans Docker utilise bien le GPU : « Ollama Docker »
-> est alors le bon choix. En production, `make prod` fait ce choix tout seul selon la machine
-> ([Déployer en production](#déployer-en-production)).
+> Le Mac de développement (16 Go) ne fait tourner que de petits modèles. La configuration cible est
+> une grande machine ([Déployer en production](#déployer-en-production)) : Mac Studio 96 Go ou GPU
+> NVIDIA 48 Go, avec **Gemma 4 31B** comme modèle « Fort ».
 
 ---
 
@@ -122,14 +111,21 @@ sur un serveur y restent.
 
 1. **Nouvelle conversation** → écris ton message (Entrée pour envoyer, Maj + Entrée pour aller à
    la ligne).
-2. En haut à droite, choisis **Fort** (meilleure qualité) ou **Rapide** (réponse immédiate), ou un
-   modèle précis dans la liste. Le choix est mémorisé pour la conversation.
+2. Par défaut, Jarvis répond avec le modèle **Rapide** (Qwen 3.5 9B). Pour une question difficile,
+   choisis le modèle **Fort** (Gemma 4 31B) dans la liste en haut à droite : le choix est mémorisé
+   pour la conversation. Sous la zone de saisie, le bouton **Réflexion** fait raisonner le modèle
+   avant de répondre (plus lent, plus juste pour les calculs, comparaisons et plans).
 3. Le bouton **■** arrête une génération en cours ; la réponse partielle est conservée.
+   Tu peux **quitter la page** ou changer de conversation pendant que Jarvis écrit : la réponse
+   continue sur le serveur, et tu la retrouves (en cours ou terminée) en revenant.
 4. Pour les modèles qui raisonnent, le bloc **Raisonnement** montre leur réflexion.
+5. Dans la liste de gauche, le menu **⋯** d'une conversation permet de l'**épingler** (section
+   « Épinglés », en haut), de la **renommer** ou de la supprimer. Les autres sont dans « Récents »,
+   la plus récente en haut. La barre **Rechercher** trouve une conversation par son titre ou par
+   un mot de ses messages.
 
-> 💡 Le premier message après un changement de modèle prend quelques secondes : Ollama charge le
-> modèle en mémoire. Il y reste ensuite le temps défini par « Garder en mémoire » (10 min par
-> défaut).
+> 💡 Avec vLLM, chaque modèle reste chargé en permanence dans son instance : pas d'attente au
+> changement de modèle, et plusieurs personnes sont servies en même temps.
 
 ---
 
@@ -210,10 +206,18 @@ n'importe pas les documents sensibles (RH, salaires) puisque toute l'agence y a 
   Jarvis lit les 3 ou 4 meilleures pages et cite celles qu'il utilise (cliquables).
 - Sous chaque réponse : les **sources citées** (documents 📄 ou pages web 🌐), et les autres passages
   consultés (repliés).
-- **📤 Exporter** (sous chaque réponse) : télécharge la réponse en **PDF** (prêt à envoyer) ou en
-  **Word** (modifiable). Titre de la conversation, tableaux, listes et sources gardés ; en-tête avec
-  le nom de l'agence et la date, numéros de page. Nom et couleur : `EXPORT_BRAND` et `EXPORT_COLOR`
-  dans `.env` / `.env.prod`. Tout est fabriqué sur la machine.
+- **Au survol d'un message** (comme dans Claude) : sous ta question, l'heure, **↳ nouvelle
+  conversation à partir d'ici**, **↻ relancer**, **✏️ modifier** (la suite de la conversation est
+  remplacée par la nouvelle réponse) et **copier** ; sous une réponse, **copier** et **relancer**.
+- **📎 Demander un fichier** : « fais-moi un Word… », « un Excel du budget… », « une présentation de
+  5 diapositives… », « un PDF avec un schéma qui explique… », en précisant si besoin police, couleurs, format paysage, page de garde, pied
+  de page, fond sombre… Jarvis rédige le contenu, le fichier apparaît sous la réponse (bouton à
+  cliquer pour le télécharger) : **Word** modifiable, **PDF** prêt à envoyer, **Excel** (chaque
+  tableau devient une feuille, avec de vrais nombres et des totaux calculés), **PowerPoint** (une
+  diapositive par partie). Ce qui n'est pas précisé suit le style maison : nom et couleur de
+  l'agence (`EXPORT_BRAND`, `EXPORT_COLOR` dans `.env` / `.env.prod`), date, numéros de page. Jarvis ne fabrique
+  un fichier **que si on le lui demande** : sinon il répond dans le chat, tableaux compris. Réservé aux modèles
+  qui savent utiliser des outils (au moins 7 milliards de paramètres : Qwen 3.5 9B, 27B…).
 
 > 🔒 Avec « Internet », **seule la recherche sort de la machine** (les mots-clés de la question,
 > envoyés aux moteurs de recherche par SearXNG, depuis la connexion du bureau). Tes documents et tes
@@ -232,54 +236,46 @@ n'importe pas les documents sensibles (RH, salaires) puisque toute l'agence y a 
 
 ### Modèles par défaut
 
-Choisis pour leur rapport qualité / mémoire (tags vérifiés sur
-[ollama.com/library](https://ollama.com/library), novembre 2026) :
+Le catalogue ([backend/app/catalog.yaml](backend/app/catalog.yaml)) donne à chaque modèle servi
+par vLLM son nom, ses capacités et ses réglages. Les rôles par défaut vont au premier modèle servi
+de chaque type, dans l'ordre du catalogue :
 
-| Rôle | `standard` : 16 à 32 Go (Mac, mini PC) | `large` : GPU NVIDIA 24 Go, Mac 48 Go et plus |
+| Rôle | Machine cible (Mac Studio 96 Go / GPU NVIDIA 48 Go) | Mac de développement 16 Go |
 |---|---|---|
-| 🧠 Fort | `qwen3.5:9b` | `qwen3.8:27b` |
-| ⚡ Rapide | `qwen3.5:4b` | `qwen3.5:9b` |
-| 📚 Embeddings | `qwen3-embedding:0.6b` | `qwen3-embedding:4b` |
-| Désactivés, prêts à l'emploi | `gemma4:12b` | `qwen3.6:35b`, `gpt-oss:20b` |
+| ⚡ Rapide (modèle par défaut du chat) | Qwen 3.5 9B (`qwen3.5-9b`) | Qwen 3.5 9B |
+| 🧠 Fort (à choisir dans la liste) | **Gemma 4 31B** (`gemma-4-31b`) | Gemma 4 31B, grisé (ne tient pas en 16 Go) |
+| 📚 Embeddings | `qwen3-embedding-0.6b` | `qwen3-embedding-0.6b` |
+| Autres choix au catalogue | Qwen 3.8 27B, Mistral Small 3.2 24B | — |
 
-Ce catalogue initial se trouve dans [backend/app/catalog.yaml](backend/app/catalog.yaml) ; le
-profil se choisit avec `CATALOG_PROFILE` (`standard` en dev et en prod sur Mac, `large` en prod sur
-Linux). Il n'est lu **qu'au premier démarrage** : ensuite, tout se gère depuis l'interface.
+Les modèles du catalogue que la machine ne sert pas apparaissent quand même dans
+Administration › Modèles, marqués « Pas servi ici », et grisés dans la liste du chat ; le
+superAdmin peut les lancer (menu ⋮ › « Lancer sur cette machine »). Le bouton **Réflexion** marche
+avec les deux.
 
 ### Ajouter un modèle (superAdmin)
 
-**Administration › Modèles › Ajouter un modèle** :
-
-1. Saisis le **tag Ollama** (ex. : `mistral-small3.2`, `gemma4:12b`). Les modèles déjà présents
-   sur le serveur sont proposés automatiquement.
-2. Donne-lui un nom, une catégorie, et règle si besoin :
+1. Lance une instance vLLM pour ce modèle : une ligne de plus dans le fichier `vllm/*.conf` (Mac)
+   ou un service de plus dans `docker-compose.prod-nvidia.yml` (NVIDIA), puis ajoute son adresse à
+   `VLLM_URLS`.
+2. Il apparaît dans **Administration › Modèles** (ou **Ajouter un modèle** : les noms servis sont
+   proposés). Pour un nom, des capacités et des réglages par défaut, ajoute-le au catalogue.
+3. Règle si besoin :
    - **Température** : 0 = précis et constant, 1 et plus = créatif ;
-   - **Contexte** : nombre de tokens que le modèle peut « voir » (plus grand = plus de RAM) ;
-   - **Garder en mémoire** : durée pendant laquelle le modèle reste chargé (`10m`, `1h`, `-1`) ;
+   - **Contexte** : nombre de tokens que le modèle peut « voir » (plafonné par `--max-model-len`) ;
    - **Raisonnement** : active ou coupe la réflexion des modèles « thinking ».
-3. Coche **Télécharger maintenant** : la progression s'affiche en direct.
-4. Dans le menu **⋮**, choisis **Utiliser comme « Fort »** ou **« Rapide »**.
-
-Les **capacités** (vision, outils, raisonnement) et la **taille de contexte** sont détectées
-automatiquement auprès d'Ollama.
+4. Dans le menu **⋮**, choisis **Utiliser comme « Fort »** ou **« Rapide » (par défaut)**.
 
 ### Où sont stockés les modèles ?
 
-**Chaque serveur a ses propres modèles** : rien n'est partagé entre « Ollama Docker » et
-« Ollama Mac (GPU) ». Administration › Serveurs affiche, pour chacun, les modèles téléchargés, la
-place qu'ils prennent et l'endroit où ils sont rangés.
+Les poids sont téléchargés par vLLM depuis Hugging Face, au premier lancement d'une instance :
 
-| Serveur | Emplacement des modèles | Effacés par |
-|---|---|---|
-| Ollama Docker | volume Docker `ollama_models` du projet | `docker compose down -v` |
-| Ollama Mac (GPU) | dossier `~/.ollama/models` du Mac | suppression de ce dossier (pas par Jarvis ni Docker) |
+| Machine | Emplacement des poids |
+|---|---|
+| Mac (vllm-metal) | cache Hugging Face du Mac (`~/.cache/huggingface`) |
+| Linux + GPU NVIDIA | volume Docker `hf_cache` du projet |
 
-- **Basculer ne copie pas les modèles** : ceux qui manquent sur le nouveau serveur sont à télécharger
-  (« Les télécharger »).
-- Les modèles ne sont **ni dans le dépôt Git, ni dans la base de données**. Sur un autre Mac, ils
-  repartent de zéro : retélécharge-les, ou copie le dossier `~/.ollama/models` (Ollama fermé) puis
-  « Actualiser ». Jarvis, lui, garde dans sa base la liste des modèles, leurs réglages et les choix
-  Fort / Rapide.
+Les modèles ne sont **ni dans le dépôt Git, ni dans la base de données**. Jarvis garde dans sa base
+la liste des modèles, leurs réglages et les choix Fort / Rapide.
 
 ### Combien de mémoire ?
 
@@ -288,9 +284,9 @@ plus la mémoire du contexte.
 
 | Machine | Taille de modèle confortable |
 |---|---|
-| Mac 16 Go | 4 à 9 B (12 B en fermant les autres applis) |
-| Mac 32 Go / GPU 24 Go | jusqu'à ~30 B |
-| GPU 48 Go et plus | 35 à 70 B |
+| Mac 16 Go (développement) | 4 à 9 B |
+| GPU NVIDIA 48 Go | ~30 B (Gemma 4 31B) avec de la place pour les conversations en parallèle |
+| Mac Studio 96 Go | ~30 B (« Fort ») + un modèle « Rapide » de 9 B, ou jusqu'à 70 B |
 
 ---
 
@@ -300,54 +296,56 @@ plus la mémoire du contexte.
 |---|---|
 | **Utilisateur** | discuter avec les modèles activés, gérer ses conversations |
 | **Admin** | + créer et désactiver des comptes utilisateurs |
-| **SuperAdmin** | + gérer les modèles, les serveurs Ollama, les admins, consulter le monitoring |
+| **SuperAdmin** | + gérer les modèles, les serveurs de modèles, les admins, consulter le monitoring |
 
 ---
 
 ## Déployer en production
 
-**Une seule commande, sur Mac mini comme sur serveur Linux** : `make prod` détecte la machine et
+**Une seule commande, sur Mac Studio comme sur serveur Linux** : `make prod` détecte la machine et
 choisit la bonne configuration.
 
 | Machine | Où tournent les modèles | Prérequis |
 |---|---|---|
-| **Mac** (ex. Mac mini, puce Apple) | application Ollama du Mac (GPU) | Docker Desktop + [Ollama pour Mac](https://ollama.com/download) |
-| **Linux + GPU NVIDIA** (ex. Ubuntu) | Ollama dans Docker, avec le GPU | Docker + pilote NVIDIA + [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) |
-| **Linux sans GPU** | Ollama dans Docker, processeur (lent) | Docker |
+| **Mac Studio 96 Go** (puce Apple) | vllm-metal sur le Mac (GPU) : « Fort » = Gemma 4 31B, « Rapide » = Qwen 3.5 9B (`vllm/mac-96go.conf`) | Docker Desktop + `make vllm VLLM_CONF=vllm/mac-96go.conf` |
+| **Linux + GPU NVIDIA 48 Go** (ex. Ubuntu) | vLLM dans Docker, avec le GPU : « Rapide » = Qwen 3.5 9B, « Fort » = Gemma 4 31B | Docker + pilote NVIDIA + [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) |
+
+vLLM demande un GPU : sans Mac à puce Apple ni GPU NVIDIA, `make prod` s'arrête avec un message.
 
 ```bash
 git clone <ce dépôt> jarvis && cd jarvis
 cp .env.prod.example .env.prod   # remplacer TOUTES les valeurs CHANGE_ME (make prod refuse sinon)
+make vllm VLLM_CONF=vllm/mac-96go.conf   # Mac Studio uniquement
 make prod
 ```
 
 - `make prod` affiche la machine détectée (`→ Machine : …`). Pour forcer :
-  `make prod PLATFORM=mac|nvidia|cpu`.
-- **Les modèles se téléchargent tout seuls au premier lancement** (suivi : Administration ›
-  Serveurs). Le catalogue dépend de `CATALOG_PROFILE` dans `.env.prod` : `standard` (16 à 32 Go,
-  défaut sur Mac) ou `large` (GPU de 24 Go, Mac de 48 Go et plus ; défaut sur Linux).
+  `make prod PLATFORM=mac|nvidia`.
+- **Premier lancement** : les poids des modèles se téléchargent (~25 Go pour Gemma 4 31B). Les
+  modèles apparaissent dans Administration › Modèles dès que vLLM les sert.
 - Jarvis est servi par nginx sur `HTTP_PORT` (80 par défaut) : `http://<adresse de la machine>`.
-  **Seul ce port est exposé** : l'API, la base et Ollama restent sur le réseau Docker interne.
-- Tout redémarre automatiquement après un redémarrage de la machine (`restart: unless-stopped`).
+  **Seul ce port est exposé** : l'API, la base et vLLM restent sur le réseau Docker interne (ou sur
+  le Mac lui-même).
+- Tout redémarre automatiquement après un redémarrage de la machine (`restart: unless-stopped`,
+  LaunchAgents sur Mac).
 - La production a ses propres données (projet `jarvis-prod`), séparées de celles du dev.
 
-**Mac mini qui sert toute l'agence** (réglages macOS, une fois) :
+**Mac Studio qui sert toute l'agence** (réglages macOS, une fois) :
 
 1. Docker Desktop › Settings › General : **Start Docker Desktop when you sign in**. Resources ›
    Memory : 4 Go suffisent (les modèles tournent hors de Docker).
-2. L'application Ollama s'ouvre à la connexion (réglage par défaut) : vérifier l'icône de lama.
-3. Réglages Système › Utilisateurs et groupes : **ouverture de session automatique** (Docker
-   Desktop et Ollama tournent dans la session de l'utilisateur).
-4. Réglages Système › Énergie : **empêcher la suspension automatique** et **démarrer
+2. Réglages Système › Utilisateurs et groupes : **ouverture de session automatique** (Docker
+   Desktop et les instances vLLM tournent dans la session de l'utilisateur).
+3. Réglages Système › Énergie : **empêcher la suspension automatique** et **démarrer
    automatiquement après une coupure de courant**.
-5. Sur la box ou le routeur : réserver une **adresse IP fixe** au Mac mini.
+4. Sur la box ou le routeur : réserver une **adresse IP fixe** au Mac.
 
 **Serveur Ubuntu avec GPU** : vérifier l'accès au GPU depuis Docker avant `make prod` :
 `docker run --rm --gpus all ubuntu nvidia-smi`. Installer `make` et `git` si besoin :
 `sudo apt install make git`.
 
 > 🔒 Pour un accès depuis Internet, place un reverse proxy HTTPS devant (Caddy, Traefik…) ou un
-> tunnel (Tailscale, Cloudflare Tunnel). Ne publie jamais le port d'Ollama (11434).
+> tunnel (Tailscale, Cloudflare Tunnel). Ne publie jamais les ports de vLLM (8000, 8101…).
 
 ---
 
@@ -355,14 +353,15 @@ make prod
 
 | Commande | Effet |
 |---|---|
-| `make dev` (= `docker compose up -d --build`) | Lance tout : BDD, Ollama, backend, worker, frontend (rechargement automatique du code) |
+| `make dev` (= `docker compose up -d --build`) | Lance BDD, backend, worker, frontend (rechargement automatique du code) |
+| `make vllm` / `make vllm-logs` / `make vllm-remove` | Mac : lance, suit ou arrête les instances vllm-metal (`VLLM_CONF=vllm/mac-96go.conf` sur le Mac Studio) |
 | `make logs` | Logs du backend, du worker et du frontend |
-| `make worker-logs` | Logs des téléchargements de modèles |
-| `make down` | Arrête tout (données et modèles conservés) |
+| `make worker-logs` | Logs du worker (tâches de fond) |
+| `make down` | Arrête tout (données conservées) |
 | `make test` | Tests du backend |
 | `make migration m="..."` | Crée une migration de base de données après modification d'un modèle |
 | `make shell-db` | Terminal SQL sur la base |
-| `make prod` / `make prod-down` / `make prod-logs` / `make prod-ps` | Production (Mac, Linux + GPU NVIDIA ou Linux sans GPU : détecté) |
+| `make prod` / `make prod-down` / `make prod-logs` / `make prod-ps` | Production (Mac Studio ou Linux + GPU NVIDIA : détecté) |
 | `make host-agent` / `make host-agent-remove` | Mac : installe ou retire l'agent de mesure du Mac (GPU, mémoire) pour le monitoring |
 | `cd frontend && npm run build` | Vérifie les types et construit le frontend |
 
@@ -372,20 +371,17 @@ make prod
 
 | Symptôme | Solution |
 |---|---|
-| « Serveur Ollama injoignable » | « Ollama Docker » : `docker compose ps` doit montrer `ollama` en marche. « Ollama Mac (GPU) » : l'application Ollama doit être ouverte. Puis **Actualiser** dans Administration › Serveurs. |
-| « … n'est pas encore téléchargé » dans le chat | Administration › Serveurs › **Les télécharger** (la progression s'affiche sur la même page). |
-| « Ollama Mac (GPU) » reste « Hors ligne » | L'application Ollama n'est pas ouverte sur le Mac (icône de lama absente de la barre de menu). |
-| Réponses extrêmement lentes sur Mac | C'est le processeur dans Docker : bascule sur « Ollama Mac (GPU) » ([mode GPU](#sur-mac--le-mode-gpu-fortement-recommandé)). |
-| Un téléchargement semble bloqué | `make worker-logs` affiche sa progression. S'il a été interrompu, relance-le : il reprend là où il s'était arrêté. |
-| Conteneur `ollama` qui redémarre ou s'arrête pendant une réponse | Mémoire insuffisante pour le modèle (mode Docker). Augmente la mémoire de Docker Desktop (Settings › Resources › Memory : 12 Go pour le modèle « Fort »), ou utilise le mode GPU. |
-| Mac qui rame en mode GPU | Le modèle prend trop de RAM : utilise **Rapide**, ferme les applis lourdes, et baisse la mémoire de Docker Desktop à **4 Go** (les modèles tournent alors hors de Docker). |
+| Serveur « vLLM » hors ligne | Mac : `make vllm` (puis `make vllm-logs` si une instance ne démarre pas). NVIDIA : `make prod-logs` (services `vllm-chat`, `vllm-embed`). Puis **Actualiser** dans Administration › Serveurs. |
+| Un modèle est « Pas servi ici » | Aucune instance vLLM ne le sert sur cette machine : normal s'il est prévu pour la machine de production ; sinon, ajoute son instance (fichier `vllm/*.conf`). |
+| Premier lancement très long | vLLM télécharge les poids depuis Hugging Face (~25 Go pour Gemma 4 31B) : suivre `make vllm-logs` ou `make prod-logs`. |
+| Mac qui rame | Les instances réservent trop de mémoire : baisse la colonne « mémoire » du fichier `vllm/*.conf`, et la mémoire de Docker Desktop à **4 Go** (les modèles tournent hors de Docker). |
 | « port is already allocated » | Un port est déjà pris par une autre application : choisis-en un autre dans `.env` (`FRONTEND_PORT=5175`, `BACKEND_PORT`, `DB_PORT`). |
 | Une modification du code n'apparaît pas dans le navigateur | Recharger la page. Dans Docker, Vite scrute les fichiers (`VITE_USE_POLLING`) car les volumes sur Mac ne signalent pas toujours les modifications. |
 | Un document est « À vérifier » dans la base de connaissances | « Sans texte » : document scanné (pas encore d'OCR). « Erreur » : fichier corrompu ou protégé ; le survol affiche la raison. |
 | Source NAS « NAS injoignable » | Vérifier l'adresse **IP** (pas `.local`), que le NAS est allumé et que la machine de Jarvis est sur son réseau (ou le VPN). Le message exact s'affiche sur la source ; **Tester la connexion** dans « Modifier » aide à trouver le réglage fautif. |
 | Source NAS « Identifiant ou mot de passe refusé » / « Partage introuvable » | Ressaisir le mot de passe dans « Modifier » ; le nom du partage est celui visible dans le Finder (`smb://adresse`), sans chemin. |
 | Jarvis ne trouve pas une info pourtant présente | « Tester une recherche » sur la page Base de connaissances pour voir les passages trouvés ; reformuler avec les mots du document (nom, ville). |
-| Repartir de zéro | `docker compose down -v` puis `make dev`. ⚠️ Efface toutes les données de dev **et les modèles téléchargés** dans Docker. |
+| Repartir de zéro | `docker compose down -v` puis `make dev`. ⚠️ Efface toutes les données de dev. |
 
 ---
 
@@ -396,9 +392,9 @@ seule question :
 
 | Vue | Question | Contenu |
 |---|---|---|
-| **Résumé** | Tout va-t-il bien ? Faut-il faire évoluer la machine ? | bandeau de santé (disponibilité, incidents, temps de réponse), verdict et recommandations, **adéquation de chaque modèle** (part sur le GPU, vitesse, *Adapté / Limite / Trop lourd / Trop lent*) |
-| **Mesures** | Que se passe-t-il ? | toutes les mesures au même format. **En direct** (toutes les 2 s) : processeur, mémoire, écriture du swap, disque, réseau, **utilisation du GPU et RAM qu'il occupe**, modèles chargés. **Sur 24 h** : IA (délai avant le 1er mot, vitesse, erreurs, requêtes) et serveurs. Un clic sur une mesure ouvre son **historique**, de 15 min à 90 jours |
-| **Journal** | Que s'est-il passé ? | événements (seuils franchis, serveur injoignable puis revenu, démarrages, téléchargements) et dernières requêtes |
+| **Résumé** | Tout va-t-il bien ? Faut-il faire évoluer la machine ? | bandeau de santé (disponibilité, incidents, temps de réponse), verdict et recommandations, **adéquation de chaque modèle** (vitesse, *Adapté / Limite / Trop lent*) |
+| **Mesures** | Que se passe-t-il ? | toutes les mesures au même format. **En direct** (toutes les 2 s) : processeur, mémoire, écriture du swap, disque, réseau, **utilisation du GPU et RAM qu'il occupe**, modèles servis. **Sur 24 h** : IA (délai avant le 1er mot, vitesse, erreurs, requêtes) et serveurs. Un clic sur une mesure ouvre son **historique**, de 15 min à 90 jours |
+| **Journal** | Que s'est-il passé ? | événements (seuils franchis, serveur injoignable puis revenu, démarrages) et dernières requêtes |
 
 Chaque tuile affiche la valeur, son état (couleur de l'icône) et une petite courbe. Un clic ouvre
 le détail : période au choix, grande courbe avec les **points de surveillance** (seuils *Attention*
@@ -426,7 +422,7 @@ processeur, mémoire, swap, disque et réseau du Mac, **utilisation et mémoire 
 - Lecture seule, sans droits administrateur, n'écoute qu'en local (`127.0.0.1:9101`).
 - Pour le retirer : `make host-agent-remove`.
 - Sans l'agent, Jarvis affiche les chiffres de la machine virtuelle de Docker, le signale, et le GPU
-  n'est suivi que via Ollama (mémoire des modèles, activité estimée).
+  du Mac n'est pas suivi.
 - Non mesurable sans droits administrateur : la température du GPU d'un Mac.
 
 En production sur Linux, tous les chiffres sont ceux du serveur (GPU NVIDIA via NVML) : pas d'agent.
@@ -435,10 +431,10 @@ En production sur Linux, tous les chiffres sont ceux du serveur (GPU NVIDIA via 
 
 ## Feuille de route
 
-- **Phase 1 — Socle** ✅ : chat streaming, Fort / Rapide, gestion des modèles et serveurs, comptes
+- **Phase 1 — Socle** ✅ : chat streaming, choix du modèle, gestion des modèles et serveurs, comptes
   et rôles, Docker dev / prod.
 - **Phase 2 — Contexte (RAG)** ✅ : base de connaissances (envoi de fichiers et de dossiers),
-  pièces jointes, recherche hybride, sources citées, monitoring et téléchargements en arrière-plan.
+  pièces jointes, recherche hybride, sources citées, monitoring.
 - **Phase 2 bis** : synchronisation d'un NAS ✅ ; à venir : lecture des documents scannés (OCR),
   dossiers réservés aux admins.
 - **Phase 3 — Confort** : renommer / rechercher des conversations, envoi d'images aux modèles

@@ -2,19 +2,15 @@ import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import BoltRoundedIcon from '@mui/icons-material/BoltRounded';
 import DataObjectRoundedIcon from '@mui/icons-material/DataObjectRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
-import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded';
 import PsychologyRoundedIcon from '@mui/icons-material/PsychologyRounded';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
+import RocketLaunchRoundedIcon from '@mui/icons-material/RocketLaunchRounded';
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded';
 import Alert from '@mui/material/Alert';
-import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
-import Checkbox from '@mui/material/Checkbox';
 import Chip from '@mui/material/Chip';
-import FormControlLabel from '@mui/material/FormControlLabel';
 import IconButton from '@mui/material/IconButton';
-import LinearProgress from '@mui/material/LinearProgress';
 import ListItemIcon from '@mui/material/ListItemIcon';
 import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
@@ -31,26 +27,24 @@ import TableRow from '@mui/material/TableRow';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 
 import {
   deleteAdminModel,
   fetchAdminModels,
   fetchProviders,
-  pullAdminModel,
   refreshAdminModel,
   setDefaultModel,
   updateAdminModel,
 } from '../../api/endpoints';
-import type { AdminModel, DefaultKind, Download } from '../../api/types';
-import { downloadPercent, isActiveDownload, useDownloads } from '../../api/useDownloads';
-import DownloadList from '../../components/admin/DownloadList';
+import type { AdminModel, DefaultKind } from '../../api/types';
 import ModelFormDialog from '../../components/admin/ModelFormDialog';
+import { LaunchBanner, LaunchDialog, useLaunchStatus } from '../../components/admin/ModelLaunch';
 import PageHeader from '../../components/admin/PageHeader';
 import CapabilityIcons from '../../components/chat/CapabilityIcons';
 import ConfirmDialog from '../../components/common/ConfirmDialog';
 import { errorMessage, useNotify } from '../../stores/notify';
-import { formatBytes, formatContext } from '../../utils/format';
+import { formatContext } from '../../utils/format';
 
 const CATEGORY_LABEL = { chat: 'Chat', code: 'Code', vision: 'Vision', embedding: 'Embeddings' };
 
@@ -66,12 +60,8 @@ export default function AdminModelsPage() {
   });
   const [menu, setMenu] = useState<{ anchor: HTMLElement; model: AdminModel } | null>(null);
   const [toDelete, setToDelete] = useState<AdminModel | null>(null);
-  const [deleteFiles, setDeleteFiles] = useState(false);
-  const downloadsQuery = useDownloads();
-  const downloads = downloadsQuery.data ?? [];
-  // Téléchargement en cours pour un modèle (même serveur, même tag)
-  const activeDownload = (m: AdminModel): Download | undefined =>
-    downloads.find((d) => isActiveDownload(d) && d.provider_id === m.provider_id && d.tag === m.tag);
+  const [toLaunch, setToLaunch] = useState<AdminModel | null>(null);
+  const launchStatus = useLaunchStatus();
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['admin', 'models'] });
@@ -101,7 +91,7 @@ export default function AdminModelsPage() {
     onError,
   });
   const removal = useMutation({
-    mutationFn: ({ id, files }: { id: number; files: boolean }) => deleteAdminModel(id, files),
+    mutationFn: (id: number) => deleteAdminModel(id),
     onSuccess: () => {
       notify('Modèle supprimé.', 'success');
       setToDelete(null);
@@ -110,18 +100,15 @@ export default function AdminModelsPage() {
     onError,
   });
 
-  /** Ajoute le téléchargement à la file du worker : il continue même si la page est fermée. */
-  const pull = useMutation({
-    mutationFn: (m: AdminModel) => pullAdminModel(m.id),
-    onSuccess: (d) => {
-      notify(`Téléchargement de ${d.tag} lancé.`, 'info');
-      queryClient.invalidateQueries({ queryKey: ['admin', 'downloads'] });
-    },
-    onError,
-  });
-
   const providers = providersQuery.data ?? [];
-  const models = modelsQuery.data ?? [];
+  // Par catégorie (Chat, Code, Vision, Embeddings), puis les modèles servis d'abord, puis par nom
+  const categoryOrder = Object.keys(CATEGORY_LABEL);
+  const models = [...(modelsQuery.data ?? [])].sort(
+    (a, b) =>
+      categoryOrder.indexOf(a.category) - categoryOrder.indexOf(b.category) ||
+      Number(b.installed === true) - Number(a.installed === true) ||
+      a.display_name.localeCompare(b.display_name, 'fr'),
+  );
   const offline = models.some((m) => m.installed === null);
 
   return (
@@ -130,8 +117,8 @@ export default function AdminModelsPage() {
         title="Modèles"
         description={
           <>
-            Ajoute n'importe quel modèle de la bibliothèque Ollama, règle-le, et choisis ceux qui
-            servent de boutons <b>Fort</b> et <b>Rapide</b> dans le chat.
+            Les modèles servis par vLLM : règle-les, choisis le modèle <b>Rapide</b> (celui du chat par
+            défaut) et le <b>Fort</b> (le plus puissant, en tête de la liste du chat).
           </>
         }
         actions={
@@ -146,9 +133,10 @@ export default function AdminModelsPage() {
         }
       />
 
+      <LaunchBanner status={launchStatus} models={models} />
       {offline && (
         <Alert severity="warning" sx={{ mb: 2 }}>
-          Un serveur Ollama est injoignable : l'état de ses modèles ne peut pas être vérifié. Voir
+          Un serveur de modèles est injoignable : l'état de ses modèles ne peut pas être vérifié. Voir
           Administration › Serveurs.
         </Alert>
       )}
@@ -158,18 +146,11 @@ export default function AdminModelsPage() {
         </Alert>
       )}
 
-      {downloads.some(isActiveDownload) && (
-        <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
-          <DownloadList downloads={downloads.filter(isActiveDownload)} />
-        </Paper>
-      )}
-
       <TableContainer component={Paper} variant="outlined">
         <Table size="small" sx={{ minWidth: 900 }}>
           <TableHead>
             <TableRow>
               <TableCell>Modèle</TableCell>
-              <TableCell>Catégorie</TableCell>
               <TableCell>Capacités</TableCell>
               <TableCell>Contexte</TableCell>
               <TableCell sx={{ minWidth: 190 }}>État</TableCell>
@@ -182,16 +163,29 @@ export default function AdminModelsPage() {
             {modelsQuery.isLoading &&
               Array.from({ length: 4 }, (_, i) => (
                 <TableRow key={i}>
-                  <TableCell colSpan={8}>
+                  <TableCell colSpan={7}>
                     <Skeleton height={36} />
                   </TableCell>
                 </TableRow>
               ))}
-            {models.map((model) => {
-              const download = activeDownload(model);
-              const percent = download ? downloadPercent(download) : null;
+            {models.map((model, i) => {
+              const firstOfCategory = i === 0 || models[i - 1].category !== model.category;
+              const count = models.filter((m) => m.category === model.category).length;
               return (
-                <TableRow key={model.id} hover>
+                <Fragment key={model.id}>
+                {firstOfCategory && (
+                  <TableRow>
+                    <TableCell colSpan={7} sx={{ bgcolor: 'action.hover', py: 1 }}>
+                      <Typography variant="subtitle2" component="span" sx={{ fontWeight: 700 }}>
+                        {CATEGORY_LABEL[model.category]}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" component="span" sx={{ ml: 1 }}>
+                        {count} modèle{count > 1 ? 's' : ''}
+                      </Typography>
+                    </TableCell>
+                  </TableRow>
+                )}
+                <TableRow hover>
                   <TableCell>
                     <Typography variant="body2" sx={{ fontWeight: 600 }}>
                       {model.display_name}
@@ -200,36 +194,26 @@ export default function AdminModelsPage() {
                       {model.tag} · {model.provider_name}
                     </Typography>
                   </TableCell>
-                  <TableCell>{CATEGORY_LABEL[model.category]}</TableCell>
                   <TableCell>
                     <CapabilityIcons capabilities={model.capabilities} />
                   </TableCell>
                   <TableCell>{formatContext(model.context_length)}</TableCell>
                   <TableCell>
-                    {download ? (
-                      <Box>
-                        <LinearProgress
-                          variant={percent === null ? 'indeterminate' : 'determinate'}
-                          value={percent ?? 0}
-                        />
-                        <Typography variant="caption" color="text.secondary" noWrap component="div">
-                          {download.status === 'queued' ? 'En attente…' : 'Téléchargement'}
-                          {percent !== null && ` · ${percent.toFixed(0)} %`}
-                        </Typography>
-                      </Box>
-                    ) : model.installed === null ? (
+                    {model.installed === null ? (
                       <Chip size="small" variant="outlined" color="warning" label="Serveur injoignable" />
                     ) : model.installed ? (
                       <Chip
                         size="small"
                         variant="outlined"
                         color="success"
-                        label={`Installé · ${formatBytes(model.size_bytes)}`}
+                        label="Servi"
                       />
+                    ) : launchStatus?.state === 'starting' && launchStatus.names.includes(model.tag) ? (
+                      <Chip size="small" variant="outlined" color="info" label="Lancement…" />
                     ) : (
-                      <Button size="small" startIcon={<DownloadRoundedIcon />} onClick={() => pull.mutate(model)}>
-                        Télécharger
-                      </Button>
+                      <Tooltip title="Aucune instance vLLM ne sert ce modèle sur cette machine. Menu ⋮ › « Lancer sur cette machine » pour le démarrer.">
+                        <Chip size="small" variant="outlined" label="Pas servi ici" />
+                      </Tooltip>
                     )}
                   </TableCell>
                   <TableCell>
@@ -268,11 +252,12 @@ export default function AdminModelsPage() {
                     </IconButton>
                   </TableCell>
                 </TableRow>
+                </Fragment>
               );
             })}
             {modelsQuery.isSuccess && models.length === 0 && (
               <TableRow>
-                <TableCell colSpan={8} align="center" sx={{ py: 4, color: 'text.secondary' }}>
+                <TableCell colSpan={7} align="center" sx={{ py: 4, color: 'text.secondary' }}>
                   Aucun modèle déclaré. Clique sur « Ajouter un modèle ».
                 </TableCell>
               </TableRow>
@@ -308,7 +293,7 @@ export default function AdminModelsPage() {
             <ListItemIcon>
               <BoltRoundedIcon fontSize="small" />
             </ListItemIcon>
-            Utiliser comme « Rapide »
+            Utiliser comme « Rapide » (par défaut)
           </MenuItem>,
         ]}
         {menu && menu.model.category === 'embedding' && (
@@ -325,6 +310,19 @@ export default function AdminModelsPage() {
             Utiliser pour les embeddings
           </MenuItem>
         )}
+        {menu?.model.launchable && menu.model.installed === false && launchStatus?.available && (
+          <MenuItem
+            onClick={() => {
+              setToLaunch(menu.model);
+              setMenu(null);
+            }}
+          >
+            <ListItemIcon>
+              <RocketLaunchRoundedIcon fontSize="small" />
+            </ListItemIcon>
+            Lancer sur cette machine
+          </MenuItem>
+        )}
         {menu?.model.installed && (
           <MenuItem
             onClick={() => {
@@ -338,26 +336,10 @@ export default function AdminModelsPage() {
             Relire les capacités
           </MenuItem>
         )}
-        {menu?.model.installed && (
-          <MenuItem
-            onClick={() => {
-              pull.mutate(menu.model);
-              setMenu(null);
-            }}
-          >
-            <ListItemIcon>
-              <DownloadRoundedIcon fontSize="small" />
-            </ListItemIcon>
-            Mettre à jour (re-télécharger)
-          </MenuItem>
-        )}
         <MenuItem
           sx={{ color: 'error.main' }}
           onClick={() => {
-            if (menu) {
-              setDeleteFiles(false);
-              setToDelete(menu.model);
-            }
+            if (menu) setToDelete(menu.model);
             setMenu(null);
           }}
         >
@@ -368,15 +350,25 @@ export default function AdminModelsPage() {
         </MenuItem>
       </Menu>
 
+      <LaunchDialog
+        model={toLaunch}
+        status={launchStatus}
+        models={models}
+        onClose={() => setToLaunch(null)}
+        onLaunched={() => {
+          setToLaunch(null);
+          invalidate();
+        }}
+      />
+
       <ModelFormDialog
         open={dialog.open}
         model={dialog.model}
         providers={providers}
         onClose={() => setDialog({ open: false, model: null })}
-        onSaved={(saved, pullNow) => {
+        onSaved={() => {
           setDialog({ open: false, model: null });
           invalidate();
-          if (pullNow) pull.mutate(saved);
         }}
       />
 
@@ -387,17 +379,9 @@ export default function AdminModelsPage() {
         danger
         loading={removal.isPending}
         onClose={() => setToDelete(null)}
-        onConfirm={() => toDelete && removal.mutate({ id: toDelete.id, files: deleteFiles })}
+        onConfirm={() => toDelete && removal.mutate(toDelete.id)}
       >
-        <Typography variant="body2" sx={{ mb: 1 }}>
-          Le modèle ne sera plus proposé dans Jarvis. Les conversations existantes sont conservées.
-        </Typography>
-        {toDelete?.installed && (
-          <FormControlLabel
-            control={<Checkbox checked={deleteFiles} onChange={(e) => setDeleteFiles(e.target.checked)} />}
-            label={`Supprimer aussi les fichiers du serveur (libère ${formatBytes(toDelete.size_bytes)})`}
-          />
-        )}
+        Le modèle ne sera plus proposé dans Jarvis. Les conversations existantes sont conservées.
       </ConfirmDialog>
     </>
   );

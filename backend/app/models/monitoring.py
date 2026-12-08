@@ -1,6 +1,6 @@
 """Historique du monitoring (page Administration › Monitoring, superAdmin).
 
-- relevés périodiques de la machine et des serveurs Ollama (écrits par le worker) ;
+- relevés périodiques de la machine et des serveurs de modèles (écrits par le worker) ;
 - une ligne par requête au LLM (vitesse, délai, erreurs) ;
 - un journal d'événements (serveur injoignable, démarrages, téléchargements…).
 """
@@ -65,7 +65,7 @@ class SystemSample(Base):
 
 
 class ProviderSample(Base):
-    """Relevé d'un serveur Ollama : joignable ? temps de réponse ? modèles chargés ?"""
+    """Relevé d'un serveur de modèles : joignable ? temps de réponse ? modèles servis ?"""
 
     __tablename__ = "monitoring_provider_samples"
     __table_args__ = (Index("ix_monitoring_provider_samples_provider_time", "provider_id", "created_at"),)
@@ -75,10 +75,8 @@ class ProviderSample(Base):
     provider_id: Mapped[int] = mapped_column(ForeignKey("llm_providers.id", ondelete="CASCADE"))
     online: Mapped[bool]
     latency_ms: Mapped[float | None]
-    # [{"tag", "size_bytes", "vram_bytes"}] : modèles chargés en mémoire à cet instant
+    # [{"tag"}] : modèles servis à cet instant
     loaded_models: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
-    ram_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
-    vram_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
 
 
 class LLMRequest(Base):
@@ -100,7 +98,7 @@ class LLMRequest(Base):
     completion_tokens: Mapped[int | None]
     ttft_ms: Mapped[float | None]  # délai avant le premier mot (chargement du modèle compris)
     duration_ms: Mapped[float]
-    tokens_per_second: Mapped[float | None]  # vitesse de génération mesurée par Ollama
+    tokens_per_second: Mapped[float | None]  # vitesse de génération mesurée pendant la réponse
     load_ms: Mapped[float | None]  # temps de chargement du modèle en mémoire
     error: Mapped[str | None] = mapped_column(Text)
 
@@ -111,5 +109,5 @@ class MonitoringEvent(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     created_at: Mapped[datetime] = _created_at()
     level: Mapped[EventLevel] = mapped_column(str_enum(EventLevel))
-    source: Mapped[str] = mapped_column(String(100))  # ex : "Ollama Mac (GPU)", "worker", "api"
+    source: Mapped[str] = mapped_column(String(100))  # ex : "vLLM", "worker", "api"
     message: Mapped[str] = mapped_column(Text)

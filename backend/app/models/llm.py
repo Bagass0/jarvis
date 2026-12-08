@@ -12,9 +12,9 @@ from app.db.base import str_enum as _enum
 
 
 class ProviderKind(StrEnum):
-    """Type de serveur. Pour ajouter MLX, LM Studio… : nouvelle valeur + nouvelle implémentation."""
+    """Type de serveur. Pour ajouter un autre moteur : nouvelle valeur + nouvelle implémentation."""
 
-    OLLAMA = "ollama"
+    VLLM = "vllm"  # vLLM (Linux NVIDIA) ou vllm-metal (Mac) : même API
 
 
 class ModelCategory(StrEnum):
@@ -27,18 +27,17 @@ class ModelCategory(StrEnum):
 class ProviderConfigKey(StrEnum):
     """Serveurs déclarés par la configuration (.env) plutôt que depuis l'interface."""
 
-    DOCKER = "docker"  # conteneur Ollama du docker-compose (OLLAMA_BASE_URL)
-    HOST = "host"  # Ollama installé sur la machine hôte, ex. le Mac (OLLAMA_HOST_URL)
+    VLLM = "vllm"  # instances vLLM (VLLM_URLS)
 
 
 class Provider(TimestampMixin, Base):
-    """Un serveur d'inférence (ex : Ollama dans Docker, Ollama sur le Mac, serveur GPU)."""
+    """Un serveur d'inférence : un groupe d'instances vLLM (une par modèle)."""
 
     __tablename__ = "llm_providers"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(100), unique=True)
-    kind: Mapped[ProviderKind] = mapped_column(_enum(ProviderKind), default=ProviderKind.OLLAMA)
+    kind: Mapped[ProviderKind] = mapped_column(_enum(ProviderKind), default=ProviderKind.VLLM)
     base_url: Mapped[str] = mapped_column(String(500))
     description: Mapped[str] = mapped_column(String(300), default="", server_default="")
     is_active: Mapped[bool] = mapped_column(default=True)
@@ -58,16 +57,16 @@ class LLMModel(TimestampMixin, Base):
     provider_id: Mapped[int] = mapped_column(
         ForeignKey("llm_providers.id", ondelete="RESTRICT"), index=True
     )
-    tag: Mapped[str] = mapped_column(String(200))  # ex : "qwen3.5:9b"
+    tag: Mapped[str] = mapped_column(String(200))  # nom servi par vLLM, ex : "gemma-4-31b"
     display_name: Mapped[str] = mapped_column(String(200))
     description: Mapped[str] = mapped_column(Text, default="")
     category: Mapped[ModelCategory] = mapped_column(_enum(ModelCategory), default=ModelCategory.CHAT)
 
-    # Détectés automatiquement via Ollama (`/api/show`) : vision, tools, thinking, embedding…
+    # Ce que sait faire le modèle (catalogue) : tools, thinking, vision, embedding…
     capabilities: Mapped[list[str]] = mapped_column(JSONB, default=list)
     context_length: Mapped[int | None]
 
-    # Réglages d'inférence : temperature, top_p, num_ctx, keep_alive, think
+    # Réglages d'inférence : temperature, top_p, num_ctx (lu sur le serveur), think
     params: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
 
     is_enabled: Mapped[bool] = mapped_column(default=True)

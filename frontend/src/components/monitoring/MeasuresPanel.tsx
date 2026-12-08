@@ -14,7 +14,7 @@ import {
   type Status,
   streamLive,
 } from '../../api/monitoring';
-import { formatPercent, formatRate, formatSize, formatValue, gpuShare, RANGE_PHRASE } from './format';
+import { formatPercent, formatRate, formatSize, formatValue, RANGE_PHRASE } from './format';
 import { type DetailsPicker, metricDetails } from './MetricDetailsDialog';
 import Tile from './Tile';
 import { useSeriesColors } from './useSeriesColors';
@@ -131,7 +131,7 @@ function providerDetails(p: ProviderCard, d: Dashboard) {
   return {
     title: `${p.name} : temps de réponse`,
     description:
-      'Temps de réponse du serveur Ollama à une requête simple. Un trou dans la courbe : serveur injoignable ou Jarvis arrêté.',
+      'Temps de réponse du serveur de modèles (vLLM) à une requête simple. Un trou dans la courbe : serveur injoignable ou Jarvis arrêté.',
     unit: 'ms' as const,
     series: [{ key: `p${p.id}`, label: p.name, data: p.latency_series }],
     stats: [
@@ -171,23 +171,14 @@ export default function MeasuresPanel({ data, onDetails }: Props) {
   const series = (pick: (r: LiveReading) => number | null) => readings.map(pick);
   const isDockerDesktop = data?.is_docker_desktop ?? false;
 
-  // GPU : mesuré directement (NVIDIA, ou Mac via l'agent), sinon ce qu'en dit Ollama
+  // GPU : mesuré directement (NVIDIA, ou Mac via l'agent de mesure)
   const gpuMeasured = last?.gpu_util_percent != null;
   const loaded = last?.loaded_models ?? [];
-  const modelsVram = loaded.reduce((total, m) => total + m.vram_bytes, 0);
   const memPct = pct(last?.mem_used_bytes ?? null, last?.mem_total_bytes ?? null);
   const pressure = last?.memory_pressure_percent ?? null;
   const gpuMemPct = pct(last?.gpu_mem_used_bytes ?? null, last?.gpu_mem_total_bytes ?? null);
-  const gpuActivity = gpuMeasured
-    ? []
-    : (data?.gpu_servers ?? []).flatMap((server) =>
-        server.metrics.filter((m) => m.key === 'gpu_activity').map((m) => ({ server, m })),
-      );
   const gpuTiles =
-    Number(gpuMeasured) +
-    Number(last?.gpu_mem_used_bytes != null || loaded.length > 0) +
-    Number(last?.gpu_temp_c != null) +
-    gpuActivity.length;
+    Number(gpuMeasured) + Number(last?.gpu_mem_used_bytes != null) + Number(last?.gpu_temp_c != null);
   const aiKeys = ['ttft', 'speed', 'errors', 'requests'].filter((key) => metric(key)?.available);
   const dbShown = !!metric('db_latency')?.available;
   const machine = last ? (last.host ? last.machine_label : isDockerDesktop ? 'Machine virtuelle de Docker' : 'Serveur') : null;
@@ -334,35 +325,28 @@ export default function MeasuresPanel({ data, onDetails }: Props) {
               onDetails={details(['gpu_util'])}
             />
           )}
-          {(last?.gpu_mem_used_bytes != null || loaded.length > 0) && (
+          {last?.gpu_mem_used_bytes != null && (
             <Tile
               icon="gpu_memory"
               title={last?.host ? 'RAM utilisée par le GPU' : 'Mémoire vidéo (VRAM)'}
-              value={formatSize(last?.gpu_mem_used_bytes ?? modelsVram)}
+              value={formatSize(last.gpu_mem_used_bytes)}
               caption={
-                last?.gpu_mem_used_bytes != null
-                  ? [
-                      loaded.length ? `dont modèles d'IA ${formatSize(modelsVram)}` : null,
-                      last.host
-                        ? `sur les ${formatSize(last.gpu_mem_total_bytes)} partagés du Mac`
-                        : `${formatPercent(gpuMemPct)} de ${formatSize(last.gpu_mem_total_bytes)}`,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : 'Modèles chargés, selon Ollama'
+                last.host
+                  ? `sur les ${formatSize(last.gpu_mem_total_bytes)} partagés du Mac`
+                  : `${formatPercent(gpuMemPct)} de ${formatSize(last.gpu_mem_total_bytes)}`
               }
-              status={last?.host ? 'ok' : statusOf(gpuMemPct, metric('gpu_memory'))}
-              data={series((r) => r.gpu_mem_used_bytes ?? (r.loaded_models.length ? r.loaded_models.reduce((t, m) => t + m.vram_bytes, 0) : null))}
+              status={last.host ? 'ok' : statusOf(gpuMemPct, metric('gpu_memory'))}
+              data={series((r) => r.gpu_mem_used_bytes)}
               dates={dates}
               unit="bytes"
-              max={last?.gpu_mem_total_bytes ?? undefined}
+              max={last.gpu_mem_total_bytes ?? undefined}
               color={colors.series[1]}
               help={
-                last?.host
+                last.host
                   ? 'Sur un Mac, il n’y a pas de mémoire vidéo séparée : le GPU prend sa mémoire dans la RAM, la même que le processeur. Ce chiffre est la part de RAM qu’il occupe en ce moment, surtout le modèle d’IA chargé. Ce n’est pas un problème tant que la pression mémoire reste verte.'
-                  : 'Mémoire propre à la carte graphique, occupée surtout par le modèle d’IA chargé. Pleine n’est pas un problème ; un modèle qui ne tient pas déborde sur le processeur (voir « Modèles » dans le Résumé).'
+                  : 'Mémoire propre à la carte graphique, occupée surtout par le modèle d’IA chargé. Pleine n’est pas un problème ; vLLM réserve d’avance la part qui lui est attribuée (poids du modèle et conversations en cours).'
               }
-              onDetails={details(gpuMeasured ? ['gpu_memory'] : ['gpu_vram'])}
+              onDetails={details(['gpu_memory'])}
             />
           )}
           {last?.gpu_temp_c != null && (
@@ -380,21 +364,11 @@ export default function MeasuresPanel({ data, onDetails }: Props) {
               onDetails={details(['gpu_temp'])}
             />
           )}
-          {/* Sans mesure directe : l'activité estimée d'après Ollama, sur 24 h */}
-          {gpuActivity.map(({ server, m }) =>
-            periodTile(
-              m,
-              colors.series[1],
-              (d) =>
-                metricDetails([d.gpu_servers.find((s) => s.provider_id === server.provider_id)?.metrics.find((x) => x.key === m.key)]),
-              server.provider_name,
-            ),
-          )}
         </Box>
         {last && (
           <Stack direction="row" sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap', mt: 1.5 }}>
             <Typography variant="body2" sx={{ fontWeight: 600 }}>
-              Modèles en mémoire{last.server ? ` sur « ${last.server} »` : ''} :
+              Modèles servis{last.server ? ` par « ${last.server} »` : ''} :
             </Typography>
             {!last.server_online ? (
               <Typography variant="body2" color="error.main">
@@ -402,22 +376,10 @@ export default function MeasuresPanel({ data, onDetails }: Props) {
               </Typography>
             ) : loaded.length === 0 ? (
               <Typography variant="body2" color="text.secondary">
-                aucun pour l'instant : il sera chargé dès qu'un modèle est choisi dans le chat.
+                aucun : lance les instances vLLM.
               </Typography>
             ) : (
-              loaded.map((m) => {
-                const share = gpuShare(m);
-                return (
-                  <Chip
-                    key={m.tag}
-                    size="small"
-                    variant="outlined"
-                    label={`${m.tag} · ${formatSize(m.size_bytes)} · ${
-                      share >= 99.5 ? '100 % GPU' : share > 0 ? `${Math.round(share)} % GPU, reste sur le processeur` : 'processeur seul (lent)'
-                    }`}
-                  />
-                );
-              })
+              loaded.map((m) => <Chip key={m.tag} size="small" variant="outlined" label={m.tag} />)
             )}
           </Stack>
         )}
@@ -449,7 +411,7 @@ export default function MeasuresPanel({ data, onDetails }: Props) {
                   unit="ms"
                   color={colors.series[0]}
                   withDate
-                  help="Temps de réponse du serveur Ollama à une requête simple."
+                  help="Temps de réponse du serveur de modèles (vLLM) à une requête simple."
                   onDetails={() =>
                     onDetails((d) => {
                       const current = d.providers.find((x) => x.id === p.id);

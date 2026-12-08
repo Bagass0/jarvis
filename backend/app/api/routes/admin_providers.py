@@ -11,18 +11,15 @@ from app.llm.registry import get_llm_provider
 from app.models.llm import LLMModel, Provider
 from app.schemas.llm import (
     ActivationOut,
-    DownloadOut,
     InstalledModelOut,
     ProviderCreate,
     ProviderOut,
     ProviderUpdate,
 )
-from app.services.jobs import to_download_out
 from app.services.providers import (
     ProviderOfflineError,
     activate_provider,
     enabled_models_by_provider,
-    enqueue_missing_models,
     provider_status,
 )
 
@@ -130,26 +127,15 @@ async def activate(provider_id: int, db: DbSession, _: SuperAdminUser) -> Activa
     return ActivationOut(provider=await _status(db, provider), moved=moved)
 
 
-@router.post("/{provider_id}/pull-missing", response_model=list[DownloadOut])
-async def pull_missing(provider_id: int, db: DbSession, _: SuperAdminUser) -> list[DownloadOut]:
-    """Lance en arrière-plan le téléchargement des modèles activés absents de ce serveur."""
-    provider = await _get_provider(db, provider_id)
-    jobs = await enqueue_missing_models(db, provider)
-    if jobs is None:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"« {provider.name} » est injoignable.")
-    await db.commit()
-    return await to_download_out(db, jobs)
-
-
 @router.get("/{provider_id}/installed", response_model=list[InstalledModelOut])
 async def list_installed(provider_id: int, db: DbSession, _: SuperAdminUser) -> list[InstalledModelOut]:
-    """Modèles présents sur le serveur (pour proposer de les déclarer dans Jarvis)."""
+    """Modèles servis par le serveur (pour proposer de les déclarer dans Jarvis)."""
     provider = await _get_provider(db, provider_id)
     installed = await get_llm_provider(provider).list_installed()
     registered = set(
         (await db.scalars(select(LLMModel.tag).where(LLMModel.provider_id == provider.id))).all()
     )
     return [
-        InstalledModelOut(tag=m.tag, size_bytes=m.size_bytes, registered=m.tag in registered)
+        InstalledModelOut(tag=m.tag, registered=m.tag in registered)
         for m in sorted(installed, key=lambda m: m.tag)
     ]

@@ -3,25 +3,22 @@
 #
 #  Lancer : make prod   (détecte la machine et ajoute le bon complément)
 #
-#  | Machine                     | Fichiers utilisés                                   | Modèles               |
-#  |-----------------------------|-----------------------------------------------------|-----------------------|
-#  | Mac (ex. Mac mini)          | ce fichier + docker-compose.prod-mac.yml            | appli Ollama du Mac   |
-#  | Linux + GPU NVIDIA          | ce fichier + docker-compose.prod-nvidia.yml         | Ollama Docker + GPU   |
-#  |                             |   + profil « ollama-docker »                        |                       |
-#  | Linux sans GPU              | ce fichier + profil « ollama-docker »               | Ollama Docker (lent)  |
+#  | Machine                     | Fichiers utilisés                                   | Modèles                    |
+#  |-----------------------------|-----------------------------------------------------|----------------------------|
+#  | Mac Studio (96 Go visés)    | ce fichier + docker-compose.prod-mac.yml            | vllm-metal sur le Mac (GPU)|
+#  | Linux + GPU NVIDIA (48 Go)  | ce fichier + docker-compose.prod-nvidia.yml         | vLLM Docker + GPU          |
 #
-#  Seul nginx (frontend) publie un port. Le backend, la BDD et Ollama ne sont
-#  accessibles que depuis le réseau Docker interne.
+#  Les modèles tournent dans vLLM (OpenAI-compatible), une instance par modèle : VLLM_URLS.
+#  Seul nginx (frontend) publie un port. Le backend, la BDD et vLLM ne sont
+#  accessibles que depuis le réseau Docker interne (ou la machine elle-même).
 # =====================================================================
 name: jarvis-prod
 
 x-app-env: &app-env
   JARVIS_ENV: prod
   POSTGRES_HOST: db
-  CATALOG_PROFILE: ${CATALOG_PROFILE:-large}
-  OLLAMA_BASE_URL: http://ollama:11434
-  # Premier démarrage : les modèles du catalogue se téléchargent tout seuls (Administration › Serveurs)
-  PULL_MODELS_ON_START: "true"
+  # Instances vLLM, une par modèle (fixées par le complément mac ou nvidia)
+  VLLM_URLS: ${VLLM_URLS-}
   # Recherche sur Internet (bouton « Internet » du chat). SEARXNG_URL= dans .env.prod pour la couper.
   SEARXNG_URL: ${SEARXNG_URL-http://searxng:8080}
   # Export des réponses en PDF / Word : nom de l'agence et couleur en en-tête
@@ -37,22 +34,6 @@ services:
       - db_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-
-  # Ollama dans Docker : Linux uniquement (sur Mac, Docker n'a pas accès au GPU)
-  ollama:
-    image: ollama/ollama:latest
-    profiles: [ollama-docker]
-    restart: unless-stopped
-    environment:
-      OLLAMA_KEEP_ALIVE: 30m
-      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-2}
-    volumes:
-      - ollama_models:/root/.ollama # modèles conservés entre les redémarrages
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -84,7 +65,7 @@ services:
       db:
         condition: service_healthy
 
-  # Tâches de fond : téléchargements de modèles, indexation, synchronisation NAS, monitoring
+  # Tâches de fond : réponses, indexation, synchronisation NAS, monitoring
   worker:
     build:
       context: ./backend
@@ -114,5 +95,4 @@ services:
 
 volumes:
   db_data:
-  ollama_models:
   documents_data: # documents envoyés dans Jarvis — à sauvegarder avec la base

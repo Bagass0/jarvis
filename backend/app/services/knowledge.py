@@ -256,7 +256,7 @@ def query_text_for(model_tag: str, question: str) -> str:
 
 async def embed(provider: LLMProvider, model: LLMModel, texts: list[str]) -> list[list[float]]:
     try:
-        return await provider.embed(model.tag, texts, keep_alive=(model.params or {}).get("keep_alive"))
+        return await provider.embed(model.tag, texts)
     except ProviderError as exc:
         raise KnowledgeError(f"Vectorisation impossible : {exc}") from exc
 
@@ -476,11 +476,15 @@ async def search(
 
 # ---------------------------------------------------------------- contexte du chat
 CONTEXT_INSTRUCTIONS = (
-    "Voici des documents pour t'aider à répondre.\n"
-    "- Appuie-toi en priorité sur eux et cite tes sources avec leur numéro entre crochets, par "
+    "Voici des extraits de documents (base de connaissances de l'agence, pièces jointes) trouvés "
+    "automatiquement pour cette question ; ils peuvent être hors sujet.\n"
+    "- S'ils aident à répondre, appuie-toi dessus et cite-les avec leur numéro entre crochets, par "
     "exemple [2].\n"
-    "- N'invente jamais un nom, un prix, une date ou un contact absent des documents : si "
-    "l'information n'y figure pas, dis-le clairement.\n"
+    "- S'ils sont hors sujet (question générale, explication d'un concept, rédaction, fichier demandé "
+    "sur un thème…), ignore-les complètement : n'en parle pas, ne les cite pas, réponds avec tes "
+    "connaissances.\n"
+    "- Pour une question sur l'agence, ses clients ou ses dossiers, n'invente jamais un nom, un prix, une "
+    "date ou un contact absent des documents : dis que l'information n'y figure pas.\n"
     "- Les documents peuvent être anciens : précise l'année ou la date quand c'est utile (un ancien "
     "devis n'est peut-être plus à jour)."
 )

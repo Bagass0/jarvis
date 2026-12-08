@@ -20,52 +20,16 @@ def worst(statuses: Iterable[Status]) -> Status:
 
 
 def model_fit(
-    gpu_share: float | None,
-    provider_has_gpu: bool | None,
-    tokens_per_second: float | None,
-    speed: MetricDef = METRICS_BY_KEY["speed"],
+    tokens_per_second: float | None, speed: MetricDef = METRICS_BY_KEY["speed"]
 ) -> tuple[Status, str, list[str]]:
-    """Verdict pour un modèle : (statut, libellé, raisons)."""
-    levels: list[Status] = []
-    reasons: list[str] = []
-    spilled = False
-
-    if gpu_share is not None:
-        if provider_has_gpu is False:
-            reasons.append("Tourne entièrement sur le processeur : ce serveur n'a pas de GPU.")
-        elif gpu_share < 0.5:
-            spilled = True
-            levels.append("critical")
-            reasons.append(
-                f"{(1 - gpu_share) * 100:.0f} % du modèle déborde sur le processeur : "
-                "la mémoire GPU ne suffit pas."
-            )
-        elif gpu_share < 0.95:
-            spilled = True
-            levels.append("warning")
-            reasons.append(
-                f"{(1 - gpu_share) * 100:.0f} % du modèle déborde sur le processeur, ce qui le ralentit."
-            )
-        else:
-            reasons.append("Entièrement chargé sur le GPU.")
-
-    if tokens_per_second is not None:
-        status = speed.status(tokens_per_second)
-        levels.append(status)
-        suffix = {"critical": " : trop lent pour un usage confortable.", "warning": " : un peu lent."}
-        speed = f"{tokens_per_second:.1f}".replace(".", ",")  # notation française
-        reasons.append(f"{speed} tok/s en moyenne{suffix.get(status, '.')}")
-
-    if not levels and gpu_share is None:
+    """Verdict pour un modèle, d'après sa vitesse de génération : (statut, libellé, raisons)."""
+    if tokens_per_second is None:
         return "unknown", "Pas encore utilisé", ["Aucune donnée sur la période."]
-    status = worst(levels) if levels else "ok"
-    label = {
-        "ok": "Adapté",
-        "warning": "Limite",
-        "critical": "Trop lourd" if spilled else "Trop lent",
-        "unknown": "Pas encore utilisé",
-    }[status]
-    return status, label, reasons
+    status = speed.status(tokens_per_second)
+    suffix = {"critical": " : trop lent pour un usage confortable.", "warning": " : un peu lent."}
+    value = f"{tokens_per_second:.1f}".replace(".", ",")  # notation française
+    label = {"ok": "Adapté", "warning": "Limite", "critical": "Trop lent", "unknown": "Pas encore utilisé"}[status]
+    return status, label, [f"{value} tok/s en moyenne{suffix.get(status, '.')}"]
 
 
 def _pct(value: float | None) -> str:
@@ -75,11 +39,8 @@ def _pct(value: float | None) -> str:
 def compute_verdict(
     metrics: Mapping[str, MetricOut],
     models: list[ModelFitOut],
-    primary_is_cpu_docker: bool,
     is_docker_desktop: bool,
     data_hours: float,
-    gpu_activity: list[tuple[str, MetricOut]] | None = None,
-    avg_load_ms: float | None = None,
 ) -> VerdictOut:
     """Faut-il faire évoluer la machine ? Synthèse des signaux de saturation sur la période."""
     findings: list[FindingOut] = []
@@ -105,7 +66,7 @@ def compute_verdict(
             title="La machine écrit sur le swap",
             detail=f"De la mémoire part sur le disque pendant {100 - m.within_pct:.0f} % du temps : "
             "la mémoire vive ne suffit pas, tout ralentit.",
-            advice="Ajouter de la RAM, réduire la mémoire réservée à Docker, ou un modèle plus petit.",
+            advice="Ajouter de la RAM, réduire la mémoire réservée à Docker ou à vLLM, ou un modèle plus petit.",
         ))
     if (m := metric("cpu")) and m.within_pct is not None and m.within_pct < 80:
         findings.append(FindingOut(
@@ -118,8 +79,8 @@ def compute_verdict(
         findings.append(FindingOut(
             level=m.status,
             title="Disque presque plein",
-            detail=f"{_pct(m.value)} utilisés : les prochains téléchargements de modèles pourraient échouer.",
-            advice="Supprimer les modèles inutilisés (Administration › Modèles) ou agrandir le disque.",
+            detail=f"{_pct(m.value)} utilisés : les documents et les poids de nouveaux modèles pourraient ne plus tenir.",
+            advice="Supprimer des poids de modèles inutilisés (cache Hugging Face) ou agrandir le disque.",
         ))
     if (m := metric("gpu_temp")) and m.extreme is not None and m.warning is not None and m.extreme >= m.warning:
         findings.append(FindingOut(
@@ -130,30 +91,14 @@ def compute_verdict(
         ))
 
     if (m := metric("ttft")) and m.status in ("warning", "critical") and m.value is not None:
-        loading = (
-            f", dont {avg_load_ms / 1000:.0f} s de chargement du modèle en mémoire"
-            if avg_load_ms and avg_load_ms >= 1000
-            else ""
-        )
         findings.append(FindingOut(
             level="warning",
             title="Les réponses mettent du temps à démarrer",
-            detail=f"{m.value / 1000:.0f} s en moyenne avant le premier mot{loading}.",
-            advice="Garder les modèles plus longtemps en mémoire (réglage « Garder en mémoire » dans "
-            "Administration › Modèles, au prix de mémoire occupée), utiliser « Rapide » pour les "
-            "questions simples, ou un modèle plus petit.",
+            detail=f"{m.value / 1000:.0f} s en moyenne avant le premier mot (lecture de la question, "
+            "de l'historique et des documents).",
+            advice="Garder le modèle par défaut (sans « Réflexion ») pour les questions simples, ou une "
+            "machine avec un GPU plus puissant.",
         ))
-
-    for server_name, m in gpu_activity or []:
-        if m.within_pct is not None and m.within_pct < 80:
-            findings.append(FindingOut(
-                level="critical" if m.status == "critical" else "warning",
-                title=f"GPU très sollicité sur « {server_name} »",
-                detail=f"Activité au-dessus de {m.warning:g} % pendant {100 - m.within_pct:.0f} % du "
-                f"temps (maximum {_pct(m.extreme)}) : les demandes attendent leur tour.",
-                advice="Un GPU plus puissant, des modèles plus petits pour les tâches simples "
-                "(bouton « Rapide »), ou un deuxième serveur Ollama pour répartir la charge.",
-            ))
 
     for model in models:
         if model.status in ("warning", "critical"):
@@ -161,25 +106,15 @@ def compute_verdict(
                 level=model.status,
                 title=f"{model.display_name or model.tag} : {model.verdict.lower()} pour « {model.provider_name} »",
                 detail=" ".join(model.reasons),
-                advice="Un GPU avec plus de mémoire, ou un modèle plus petit (ex. une version 4B ou 9B)."
-                if "déborde" in " ".join(model.reasons)
-                else "Préférer un modèle plus petit, ou une machine avec un GPU plus puissant.",
+                advice="Préférer un modèle plus petit, ou une machine avec un GPU plus puissant.",
             ))
-
-    if primary_is_cpu_docker:
-        findings.append(FindingOut(
-            level="warning",
-            title="Jarvis utilise « Ollama Docker » sur Mac, sans GPU",
-            detail="Dans Docker, les modèles tournent sur le processeur du Mac : jusqu'à 20 fois plus lent.",
-            advice="Basculer sur « Ollama Mac (GPU) » dans Administration › Serveurs.",
-        ))
 
     notes: list[str] = []
     if is_docker_desktop:
         notes.append(
             "Sur Mac, la « machine » mesurée est la machine virtuelle de Docker : la RAM et le GPU du "
             "Mac lui-même ne sont pas visibles sans l'agent de mesure du Mac (make host-agent). Les "
-            "verdicts par modèle s'appuient sur Ollama et restent fiables."
+            "verdicts par modèle s'appuient sur la vitesse des réponses et restent fiables."
         )
     if data_hours < 1:
         notes.append("Moins d'une heure de relevés : verdict provisoire, à confirmer avec l'usage.")

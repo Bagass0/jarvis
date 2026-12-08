@@ -30,22 +30,18 @@ class Settings(BaseSettings):
     superadmin_password: str = Field(min_length=8)
 
     # --- LLM ---
-    # Serveurs Ollama déclarés par la configuration (adresse resynchronisée à chaque démarrage).
-    # Le serveur utilisé se choisit dans l'interface (Administration › Serveurs).
-    # Vide = pas d'Ollama dans Docker (prod sur Mac : il n'aurait pas accès au GPU).
-    ollama_base_url: str | None = "http://ollama:11434"  # conteneur Ollama du docker-compose
-    ollama_host_url: str | None = None  # Ollama installé sur la machine hôte (ex : le Mac, GPU)
-    ollama_docker_gpu: bool = False  # le conteneur Ollama dispose d'un GPU NVIDIA (prod Linux)
-
-    # Profil du catalogue de modèles à insérer au premier démarrage (voir app/catalog.yaml) :
-    # « standard » (machine de 16 à 32 Go) ou « large » (GPU de 24 Go, Mac de 48 Go et plus).
-    # Anciens noms acceptés : dev = standard, prod = large.
-    catalog_profile: Literal["standard", "large", "dev", "prod"] = "standard"
-    # Au démarrage du worker, télécharger les modèles activés absents du serveur utilisé (prod)
-    pull_models_on_start: bool = False
+    # Instances vLLM (une par modèle), séparées par des virgules : le moteur de Jarvis. Mac :
+    # vllm-metal lancé par `make vllm` ; Linux NVIDIA : conteneurs du docker-compose.
+    # Adresse resynchronisée à chaque démarrage (serveur « vLLM » d'Administration › Serveurs).
+    vllm_urls: str | None = None
+    # Lancement d'un autre modèle de chat depuis Administration › Modèles : dossier partagé avec le
+    # gardien de l'instance de chat (scripts/vllm_slot.py) et type de machine (choix des poids).
+    # Vides = lancement indisponible.
+    vllm_slot_dir: str | None = None
+    vllm_platform: Literal["mac", "nvidia"] | None = None
 
     # --- Monitoring ---
-    monitoring_interval_seconds: int = 10  # fréquence des relevés (machine, serveurs Ollama)
+    monitoring_interval_seconds: int = 10  # fréquence des relevés (machine, serveurs de modèles)
     monitoring_retention_days: int = 90  # durée de conservation des relevés
     # /proc de la machine hôte monté dans le worker (ex : /host/proc) : sert au débit réseau
     host_proc_path: str | None = None
@@ -70,10 +66,6 @@ class Settings(BaseSettings):
     @property
     def is_dev(self) -> bool:
         return self.jarvis_env == "dev"
-
-    @property
-    def catalog_key(self) -> str:
-        return {"dev": "standard", "prod": "large"}.get(self.catalog_profile, self.catalog_profile)
 
     @property
     def database_url(self) -> URL:

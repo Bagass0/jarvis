@@ -1,7 +1,7 @@
-"""Contrat commun à tous les serveurs LLM.
+"""Contrat commun aux serveurs LLM (aujourd'hui vLLM : app/llm/vllm_provider.py).
 
-Le reste de l'application ne parle qu'à cette interface : pour supporter un autre moteur
-(MLX, LM Studio, vLLM…), il suffit d'écrire une nouvelle implémentation.
+Le reste de l'application ne parle qu'à cette interface : pour supporter un autre moteur,
+il suffit d'écrire une nouvelle implémentation.
 """
 
 from abc import ABC, abstractmethod
@@ -24,17 +24,16 @@ class ProviderHealth:
 
 @dataclass
 class LoadedModel:
-    """Modèle actuellement chargé en mémoire par le serveur."""
+    """Modèle en mémoire sur le serveur (avec vLLM : tous les modèles servis)."""
 
     tag: str
-    size_bytes: int  # mémoire totale occupée
-    vram_bytes: int  # part en mémoire GPU (0 = tout sur le processeur)
 
 
 @dataclass
 class InstalledModel:
+    """Modèle servi par le serveur."""
+
     tag: str
-    size_bytes: int
 
 
 @dataclass
@@ -48,23 +47,18 @@ class ModelInfo:
 
 
 @dataclass
-class PullProgress:
-    status: str
-    completed: int | None = None
-    total: int | None = None
-
-
-@dataclass
 class ChatChunk:
     content: str = ""
     thinking: str = ""
     done: bool = False
     # Outils que le modèle demande d'appeler : [{"name": "web_search", "arguments": {...}}]
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    tool_started: str = ""  # nom d'un outil que le modèle commence à appeler (arguments en cours d'écriture)
     # Statistiques fournies avec le dernier morceau (done=True)
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     eval_ms: float | None = None  # durée de génération des tokens de réponse
+    truncated: bool = False  # réponse coupée : contexte du modèle plein (dernier morceau)
     load_ms: float | None = None  # durée de chargement du modèle
 
 
@@ -85,30 +79,15 @@ class LLMProvider(ABC):
     async def show(self, tag: str) -> ModelInfo: ...
 
     @abstractmethod
-    def pull(self, tag: str) -> AsyncIterator[PullProgress]: ...
-
-    @abstractmethod
-    async def delete(self, tag: str) -> None: ...
-
-    @abstractmethod
     def chat_stream(
         self,
         tag: str,
         messages: list[ChatMessage],
         *,
         options: dict[str, Any] | None = None,
-        keep_alive: str | None = None,
         think: bool | None = None,
-        tools: list[dict[str, Any]] | None = None,  # outils proposés au modèle (format Ollama/OpenAI)
+        tools: list[dict[str, Any]] | None = None,  # outils proposés au modèle (format OpenAI)
     ) -> AsyncIterator[ChatChunk]: ...
 
     @abstractmethod
-    async def load(
-        self, tag: str, *, options: dict[str, Any] | None = None, keep_alive: str | None = None
-    ) -> None:
-        """Charge le modèle en mémoire sans rien générer (le prochain message part tout de suite)."""
-
-    @abstractmethod
-    async def embed(
-        self, tag: str, texts: list[str], keep_alive: str | None = None
-    ) -> list[list[float]]: ...
+    async def embed(self, tag: str, texts: list[str]) -> list[list[float]]: ...

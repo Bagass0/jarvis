@@ -11,6 +11,7 @@ from app.llm.provider import ModelInfo, ProviderError
 from app.llm.registry import get_llm_provider
 from app.models.llm import LLMModel, ModelCategory, Provider
 from app.schemas.llm import DefaultKind, ModelParams
+from app.services.catalog import load_catalog
 
 SYSTEM_PROMPT = (
     "Tu es Jarvis, un assistant IA personnel qui fonctionne entièrement en local. "
@@ -39,7 +40,7 @@ def _usable_for_chat(model: LLMModel | None) -> bool:
 
 
 async def resolve_chat_model(db: AsyncSession, model_id: int | None) -> LLMModel:
-    """Modèle demandé, sinon « Fort » par défaut, sinon « Rapide », sinon le premier disponible."""
+    """Modèle demandé, sinon « Rapide » (modèle par défaut), sinon « Fort », sinon le premier disponible."""
     if model_id is not None:
         model = await db.get(LLMModel, model_id)
         if not _usable_for_chat(model):
@@ -57,8 +58,8 @@ async def resolve_chat_model(db: AsyncSession, model_id: int | None) -> LLMModel
                 Provider.is_active.is_(True),
             )
             .order_by(
-                LLMModel.is_default_strong.desc(),
                 LLMModel.is_default_fast.desc(),
+                LLMModel.is_default_strong.desc(),
                 LLMModel.id,
             )
             .limit(1)
@@ -83,44 +84,46 @@ def chat_options(model: LLMModel) -> dict[str, Any]:
         }.items()
         if value is not None
     }
-    # On ne transmet `think` qu'aux modèles qui savent raisonner (sinon Ollama renvoie une erreur).
+    # `think` n'est transmis qu'aux modèles qui savent raisonner (leur modèle de conversation l'attend)
     think = params.think if "thinking" in (model.capabilities or []) else None
-    return {"options": options, "keep_alive": params.keep_alive, "think": think}
+    return {"options": options, "think": think}
 
 
-InstalledMap = dict[int, dict[str, int] | None]  # provider_id -> {tag: taille} (None = injoignable)
+InstalledMap = dict[int, set[str] | None]  # provider_id -> modèles servis (None = injoignable)
 
 
 async def installed_by_provider(providers: Iterable[Provider]) -> InstalledMap:
-    """Modèles présents sur chaque serveur, interrogés en parallèle."""
+    """Modèles servis par chaque serveur, interrogés en parallèle."""
 
-    async def fetch(provider: Provider) -> tuple[int, dict[str, int] | None]:
+    async def fetch(provider: Provider) -> tuple[int, set[str] | None]:
         try:
             installed = await get_llm_provider(provider).list_installed()
         except ProviderError:
             return provider.id, None
-        return provider.id, {m.tag: m.size_bytes for m in installed}
+        return provider.id, {m.tag for m in installed}
 
     unique = {p.id: p for p in providers}.values()
     return dict(await asyncio.gather(*(fetch(p) for p in unique)))
 
 
 def apply_model_info(model: LLMModel, info: ModelInfo) -> None:
-    model.capabilities = info.capabilities
+    """Informations lues sur le serveur : taille du contexte (les capacités viennent du catalogue,
+    vLLM ne les donne pas)."""
+    if info.capabilities:
+        model.capabilities = info.capabilities
     model.context_length = info.context_length
 
 
 async def ensure_model_info(model: LLMModel) -> bool:
-    """Lit capacités et contexte d'un modèle qui ne les a pas encore (ex. : modèle déjà présent
-    sur le serveur, donc jamais téléchargé par Jarvis). Sans elles, `think` n'est pas transmis et
-    un modèle « Rapide » réfléchirait quand même. Retourne True si le modèle a été complété
-    (l'appelant fait le commit)."""
+    """Complète les capacités d'un modèle déclaré sans elles (ex. : ajouté à la main) depuis le
+    catalogue. Sans elles, `think` n'est pas transmis et un modèle réglé sans réflexion réfléchirait quand
+    même. Retourne True si le modèle a été complété (l'appelant fait le commit)."""
     if model.capabilities:
         return False
-    try:
-        apply_model_info(model, await get_llm_provider(model.provider).show(model.tag))
-    except ProviderError:
-        return False  # pas encore téléchargé ou serveur injoignable : on réessaiera
+    entry = next((e for e in load_catalog() if e.tag == model.tag), None)
+    if entry is None or not entry.capabilities:
+        return False
+    model.capabilities = entry.capabilities
     return True
 
 

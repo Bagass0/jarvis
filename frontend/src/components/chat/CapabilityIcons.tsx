@@ -6,7 +6,7 @@ import Stack from '@mui/material/Stack';
 import Tooltip from '@mui/material/Tooltip';
 import type { ReactElement } from 'react';
 
-// Capacités renvoyées par Ollama (/api/show) que l'on affiche dans l'interface.
+// Capacités des modèles (déclarées dans le catalogue) que l'on affiche dans l'interface.
 const CAPABILITIES: Record<string, { label: string; icon: ReactElement }> = {
   vision: { label: 'Vision : comprend les images', icon: <VisibilityRoundedIcon fontSize="inherit" /> },
   thinking: { label: 'Raisonnement', icon: <LightbulbRoundedIcon fontSize="inherit" /> },

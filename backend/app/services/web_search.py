@@ -6,7 +6,7 @@
    de connaissances), puis donnés au modèle avec leur source, comme des documents.
 
 Les pages ne sont lues que sur des adresses publiques : jamais le réseau interne (base de
-données, NAS, Ollama…), même via une redirection.
+données, NAS, serveurs de modèles…), même via une redirection.
 """
 
 from __future__ import annotations

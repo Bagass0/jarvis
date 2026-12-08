@@ -118,8 +118,3 @@ export function formatSince(iso: string | null): string {
   if (hours < 48) return `${hours} h`;
   return `${Math.round(hours / 24)} j`;
 }
-
-/** Part d'un modèle chargé qui tient sur le GPU, en %. */
-export function gpuShare(model: { size_bytes: number; vram_bytes: number }): number {
-  return model.size_bytes ? (model.vram_bytes / model.size_bytes) * 100 : 0;
-}

@@ -1,14 +1,17 @@
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import DateTime, Enum, ForeignKey, String, Text, func
+from sqlalchemy import DateTime, Enum, ForeignKey, String, Text, false, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin
 
 DEFAULT_CONVERSATION_TITLE = "Nouvelle conversation"
+# Une réponse en cours est réenregistrée chaque seconde ; sans nouvelle depuis ce délai
+# (serveur redémarré pendant la génération), elle est considérée comme terminée.
+GENERATION_STALE = timedelta(seconds=30)
 
 
 class MessageRole(StrEnum):
@@ -30,6 +33,8 @@ class Conversation(TimestampMixin, Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # Épinglée en haut de la liste (NULL = non épinglée) ; les dernières épinglées d'abord
+    pinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Message(TimestampMixin, Base):
@@ -49,3 +54,14 @@ class Message(TimestampMixin, Base):
     model_tag: Mapped[str | None] = mapped_column(String(200))
     # Sources citées (passages des dossiers, pièces jointes) : [{"n", "document_id", "name", …}]
     sources: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    # Fichiers fabriqués par l'outil create_file : [{"format", "title", "content", "style"}]
+    # (mis en page au téléchargement)
+    files: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    # Réponse en cours d'écriture : dernière sauvegarde (NULL = terminée)
+    generating_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # « Stop » demandé (lu par la génération, quel que soit le processus qui la porte)
+    stop_requested: Mapped[bool] = mapped_column(default=False, server_default=false())
+
+    @property
+    def generating(self) -> bool:
+        return self.generating_at is not None and datetime.now(UTC) - self.generating_at < GENERATION_STALE

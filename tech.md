@@ -30,7 +30,7 @@ données et les choix techniques. Pour installer et utiliser l'application, voir
                         │  HTTPS / HTTP
                         ▼
 ┌──────────────────────────────────────────────┐
-│ Frontend — React + Vite + TypeScript + MUI   │  chat, sélecteur Fort/Rapide,
+│ Frontend — React + Vite + TypeScript + MUI   │  chat, choix du modèle,  
 │ (dev : serveur Vite · prod : nginx)          │  administration
 └──────────────────────┬───────────────────────┘
                        │  /api/*  (JSON + streaming SSE)
@@ -42,12 +42,12 @@ données et les choix techniques. Pour installer et utiliser l'application, voir
 │   models      → tables (SQLAlchemy)          │
 │ + worker      → tâches de fond (table jobs)  │
 └──────────┬──────────────────────┬────────────┘
-           │ SQL (asyncpg)        │ HTTP (API Ollama)
+           │ SQL (asyncpg)        │ HTTP (API OpenAI de vLLM)
 ┌──────────▼──────────┐   ┌───────▼─────────────────────┐
-│ PostgreSQL 17       │   │ Ollama (1 ou plusieurs)     │
+│ PostgreSQL 17       │   │ vLLM : 1 instance / modèle  │
 │ + pgvector          │   │ LLM de chat + embeddings    │
-│ users, conversations│   │ dev : conteneur, ou Mac (GPU)│
-│ modèles, (vecteurs) │   │ prod : Mac (GPU) ou NVIDIA  │
+│ users, conversations│   │ Mac : vllm-metal (GPU)      │
+│ modèles, (vecteurs) │   │ Linux : vLLM + GPU NVIDIA   │
 └─────────────────────┘   └─────────────────────────────┘
 ```
 
@@ -57,7 +57,7 @@ données et les choix techniques. Pour installer et utiliser l'application, voir
 - **Aucun modèle en dur dans le code** : les serveurs et les modèles vivent en base et se gèrent
   depuis l'interface superAdmin.
 - **Le moteur d'inférence est interchangeable** : le code métier ne parle qu'à l'interface
-  `LLMProvider`. Ollama n'est qu'une implémentation.
+  `LLMProvider`. vLLM en est l'implémentation.
 - **Même code en dev et en prod** : seules les variables d'environnement changent.
 
 ---
@@ -66,13 +66,13 @@ données et les choix techniques. Pour installer et utiliser l'application, voir
 
 | Couche | Technologie | Version | Pourquoi |
 |---|---|---|---|
-| Inférence | **Ollama** | dernière | Gestion des modèles type « Docker », GPU Metal (Mac) et CUDA (Linux), API simple |
+| Inférence | **vLLM** (vllm-metal sur Mac) | 0.34 | Plusieurs utilisateurs servis en parallèle (batching continu), GPU Metal (Mac) et CUDA (Linux), API compatible OpenAI, appels d'outils et raisonnement |
 | Backend | **FastAPI** | 0.165 | Async natif (streaming), validation Pydantic, doc OpenAPI auto |
 | Serveur ASGI | Uvicorn | 0.54 | Standard FastAPI |
 | ORM | **SQLAlchemy 2** (async) + asyncpg | 2.1 / 0.32 | Typage moderne, requêtes asynchrones |
 | Migrations | Alembic | 1.20 | Évolution du schéma versionnée |
 | Base | **PostgreSQL 17 + pgvector** | image `pgvector/pgvector:pg17` | Une seule base pour les données ET les vecteurs du RAG |
-| Client LLM | `ollama` (Python officiel) | 0.6 | Chat, embeddings, pull, show, delete |
+| Client LLM | `httpx` (API OpenAI de vLLM) | | Chat en streaming, embeddings, liste des modèles servis |
 | Auth | PyJWT + pwdlib (Argon2) | 2.15 / 0.4 | JWT standard, hachage recommandé par l'OWASP |
 | Accès NAS | `smbprotocol` (`smbclient`) + `cryptography` | 1.17 / 50 | Client SMB 2/3 en Python pur : lit un partage sans le monter (pas de privilèges Docker) ; mot de passe chiffré (Fernet) |
 | Frontend | **React 19 + TypeScript 7 + Vite 8** | | Écosystème, typage, build rapide |
@@ -96,13 +96,15 @@ jarvis/
 ├── README.md                  # présentation et utilisation
 ├── tech.md                    # ce document
 ├── Makefile                   # raccourcis (make dev, make logs, make prod…)
-├── docker-compose.yml         # dev tout-en-un : BDD + Ollama + backend + worker + frontend
-├── docker-compose.prod.yml    # prod : nginx + backend + worker + BDD (+ Ollama Docker sous Linux)
-├── docker-compose.prod-mac.yml     # complément prod Mac : modèles dans l'appli Ollama du Mac
-├── docker-compose.prod-nvidia.yml  # complément prod Linux + GPU NVIDIA
+├── docker-compose.yml         # dev : BDD + SearXNG + backend + worker + frontend (modèles : make vllm)
+├── docker-compose.prod.yml    # prod : nginx + backend + worker + BDD + SearXNG
+├── docker-compose.prod-mac.yml     # complément prod Mac Studio : instances vllm-metal du Mac
+├── docker-compose.prod-nvidia.yml  # complément prod Linux + GPU NVIDIA : vLLM dans Docker
+├── vllm/                      # Mac : instances vllm-metal (mac-16go.conf dev, mac-96go.conf prod), modèles de conversation
 ├── .env.example               # surcharges dev, facultatives (→ .env)
 ├── .env.prod.example          # modèle de config prod  (→ .env.prod)
 ├── scripts/host_agent.py      # Mac : agent de mesure (GPU, mémoire) pour le monitoring (make host-agent)
+├── scripts/vllm_mac.py        # Mac : installe les instances vllm-metal en LaunchAgents (make vllm)
 ├── searxng/settings.yml       # moteur de recherche du bouton « Internet » (SearXNG)
 │
 ├── backend/
@@ -113,15 +115,15 @@ jarvis/
 │   ├── tests/
 │   └── app/
 │       ├── main.py            # création de l'app FastAPI
-│       ├── seed.py            # superAdmin, serveurs Ollama de la config, catalogue
-│       ├── worker.py          # tâches de fond (téléchargements, indexation, synchro NAS) + monitoring
-│       ├── catalog.yaml       # modèles proposés au 1er démarrage (profils dev / prod)
+│       ├── seed.py            # superAdmin, serveur vLLM de la config et ses modèles
+│       ├── worker.py          # tâches de fond (indexation, synchro NAS) + monitoring
+│       ├── catalog.yaml       # noms, capacités et réglages des modèles servis par vLLM
 │       ├── core/              # config (.env), sécurité (JWT, mots de passe), crypto (secrets en base)
 │       ├── db/                # moteur SQLAlchemy, base déclarative
 │       ├── models/            # tables : users, llm_*, conversations, messages, jobs, monitoring_*
 │       ├── schemas/           # schémas Pydantic (entrées / sorties de l'API)
 │       ├── services/          # logique métier (modèles, bascule, tâches, RAG, synchro NAS `sync.py`…)
-│       ├── llm/               # interface LLMProvider + implémentation Ollama
+│       ├── llm/               # interface LLMProvider + implémentation vLLM
 │       └── api/
 │           ├── deps.py        # session BDD, utilisateur courant, contrôle des rôles
 │           ├── sse.py         # helpers Server-Sent Events
@@ -160,7 +162,7 @@ services/*        Logique métier : quel modèle utiliser, quels réglages, mod�
    └──► llm/*     Appels au serveur d'inférence via LLMProvider
 ```
 
-Une route ne parle jamais directement à Ollama : elle passe par `get_llm_provider(provider)`, qui
+Une route ne parle jamais directement à vLLM : elle passe par `get_llm_provider(provider)`, qui
 renvoie l'implémentation adaptée au serveur enregistré en base.
 
 ### 4.2 API
@@ -173,23 +175,20 @@ sur `/api/docs`.
 | GET | `/health` | public | État de l'API et de la base |
 | POST | `/auth/login` | public | Connexion (formulaire OAuth2 : `username` = email) → JWT |
 | GET | `/auth/me` | connecté | Profil courant |
-| GET | `/models` | connecté | Modèles de chat activés + ids « Fort » et « Rapide » |
-| POST | `/models/{id}/load` | connecté | Précharge le modèle choisi (et celui d'embeddings) avec les options du chat : 202, sans attendre |
-| GET / POST | `/conversations` | connecté | Lister / créer ses conversations |
-| GET / PATCH / DELETE | `/conversations/{id}` | propriétaire | Détail avec messages / renommer / supprimer |
-| POST | `/conversations/{id}/messages` | propriétaire | **Envoie un message, réponse en streaming SSE** |
-| GET / POST | `/admin/models` | superAdmin | Lister (avec état d'installation) / déclarer un modèle |
-| PATCH / DELETE | `/admin/models/{id}` | superAdmin | Régler / supprimer (`?delete_from_server=true` libère le disque) |
-| POST | `/admin/models/{id}/pull` | superAdmin | Ajoute le téléchargement du modèle à la file du worker |
+| GET | `/models` | connecté | Modèles de chat activés + ids « Rapide » (par défaut) et « Fort » |
+| GET / POST | `/conversations` | connecté | Lister (`?q=` : titre ou messages contenant ce texte) / créer ses conversations |
+| GET / PATCH / DELETE | `/conversations/{id}` | propriétaire | Détail avec messages / renommer, épingler (`pinned`) / supprimer |
+| POST | `/conversations/{id}/messages` | propriétaire | **Envoie un message, réponse en streaming SSE** (409 si une réponse est déjà en cours) |
+| POST | `/conversations/{id}/stop` | propriétaire | Arrête la réponse en cours (partie écrite conservée) |
+| GET | `/conversations/{id}/messages/{message_id}/export` | propriétaire | Réponse en PDF ou Word (`?format=pdf\|docx`) |
+| GET / POST | `/admin/models` | superAdmin | Lister (servi ou non par son serveur) / déclarer un modèle |
+| PATCH / DELETE | `/admin/models/{id}` | superAdmin | Régler / retirer de Jarvis |
 | POST | `/admin/models/{id}/default` | superAdmin | Définir comme `strong`, `fast` ou `embedding` |
-| POST | `/admin/models/{id}/refresh` | superAdmin | Relire capacités et contexte depuis Ollama |
-| GET / POST | `/admin/providers` | superAdmin | Serveurs (état, version, modèles manquants) / en ajouter un |
+| POST | `/admin/models/{id}/refresh` | superAdmin | Relire le contexte max sur le serveur (capacités : catalogue) |
+| GET / POST | `/admin/providers` | superAdmin | Serveurs (état, version, modèles servis et manquants) / en ajouter un |
 | PATCH / DELETE | `/admin/providers/{id}` | superAdmin | Modifier / supprimer un serveur |
 | POST | `/admin/providers/{id}/activate` | superAdmin | **Bascule** : Jarvis utilise ce serveur, les modèles y sont rattachés |
-| POST | `/admin/providers/{id}/pull-missing` | superAdmin | Télécharge (en arrière-plan) les modèles activés absents du serveur |
-| GET | `/admin/providers/{id}/installed` | superAdmin | Modèles présents sur le serveur |
-| GET | `/admin/downloads` | superAdmin | Téléchargements en cours / récents, avec progression |
-| POST | `/admin/downloads/{id}/cancel` | superAdmin | Annule un téléchargement |
+| GET | `/admin/providers/{id}/installed` | superAdmin | Modèles servis par le serveur |
 | GET | `/admin/monitoring/live` | superAdmin | Flux SSE des mesures en direct (toutes les 2 s) : `history` (3 dernières minutes) puis un `reading` par mesure |
 | GET | `/admin/monitoring/dashboard?range=` | superAdmin | Tableau de bord complet : santé, mesures et courbes, serveurs, modèles, verdict (`15m`, `24h`, `7d`, `30d`, `90d`) |
 | GET | `/admin/monitoring/events` | superAdmin | Journal d'événements (`level`, `limit`, `before_id`) |
@@ -214,13 +213,13 @@ sur `/api/docs`.
 
 ### 4.3 Streaming (Server-Sent Events)
 
-Le chat et les téléchargements de modèles renvoient un flux `text/event-stream`. Chaque événement
+Le chat et les mesures en direct du monitoring renvoient un flux `text/event-stream`. Chaque événement
 est une ligne `data: {json}` suivie d'une ligne vide.
 
 **Chat** — `POST /api/conversations/{id}/messages`
 
 ```
-data: {"type": "start", "model": {"id": 1, "tag": "qwen3.5:9b", "display_name": "Qwen 3.5 9B"}, "title": "…"}
+data: {"type": "start", "model": {"id": 1, "tag": "gemma-4-31b", "display_name": "Gemma 4 31B"}, "title": "…"}
 data: {"type": "thinking", "content": "…"}     ← 0..n fois (modèles « thinking »)
 data: {"type": "token", "content": "Bonjour"}   ← 0..n fois
 data: {"type": "done", "message_id": 42}        ← ou {"type": "error", "message": "…"}
@@ -229,53 +228,60 @@ data: {"type": "done", "message_id": 42}        ← ou {"type": "error", "messag
 Déroulement côté serveur :
 
 1. Vérifie que la conversation appartient à l'utilisateur.
-2. Choisit le modèle : celui demandé → celui de la conversation → « Fort » par défaut → « Rapide »
-   → le premier disponible.
-3. **Enregistre le message de l'utilisateur** et met à jour le titre et la date de la conversation.
-4. Construit l'historique (prompt système + messages précédents) et appelle `chat_stream`.
-5. Relaie chaque morceau au navigateur.
-6. Enregistre la réponse complète. Si le flux est interrompu (bouton Stop, erreur), **la réponse
-   partielle est enregistrée quand même**.
+2. Choisit le modèle : celui demandé → celui de la conversation → « Rapide » (par défaut)
+   → « Fort » → le premier disponible.
+3. **Enregistre le message de l'utilisateur et la réponse, vide et « en cours »**
+   (`messages.generating_at`), et met à jour le titre et la date de la conversation.
+4. Lance la génération en **tâche de fond** (`asyncio.create_task`) : historique, documents,
+   `chat_stream`. Les événements passent par une file que le flux SSE relaie au navigateur.
+5. **Quitter la page ne coupe rien** : la tâche ne dépend pas de la connexion. Une tâche
+   `heartbeat` réenregistre la réponse en cours **chaque seconde** (contenu, raisonnement,
+   sources, `generating_at`).
+6. À la fin, la réponse est enregistrée et `generating_at` remis à NULL. Si elle est interrompue
+   (Stop, erreur), **la partie écrite est gardée** ; une réponse restée vide est supprimée.
 
-Le générateur ouvre sa propre session de base (`SessionLocal`) : la session de la requête n'est
-pas garantie d'être encore ouverte pendant toute la durée du streaming.
+Revenir sur la conversation : `GET /conversations/{id}` renvoie la réponse partielle avec
+`generating: true`, et la page la relit chaque seconde jusqu'à la fin. Une seule réponse à la fois
+par conversation (409 sinon).
+
+**Stop** (`POST /conversations/{id}/stop`) : marque `stop_requested` en base et annule la tâche si
+elle tourne dans ce processus ; sinon (prod : 2 processus uvicorn), elle s'arrête à sa prochaine
+sauvegarde, au plus 1 s plus tard. Une réponse sans sauvegarde depuis 30 s (`GENERATION_STALE` :
+serveur redémarré pendant la génération) est considérée comme terminée.
+
+La génération ouvre ses propres sessions de base (`SessionLocal`) : la session de la requête
+n'existe plus une fois la réponse HTTP commencée.
 
 Côté client, `fetch` + `ReadableStream` sont utilisés plutôt que `EventSource`, car ce dernier ne
 permet ni le `POST` ni l'en-tête `Authorization`.
 
 ### 4.4 Tâches de fond : le worker
 
-Télécharger un modèle prend de quelques minutes à une heure. Ce travail n'est donc pas fait
-pendant une requête HTTP, mais par un service à part, le **worker**
+Indexer des milliers de documents ou synchroniser un NAS prend du temps. Ce travail n'est donc pas
+fait pendant une requête HTTP, mais par un service à part, le **worker**
 ([app/worker.py](backend/app/worker.py)), avec la table `jobs` comme file d'attente :
 
 ```
-Interface ──POST /pull──► API ──INSERT job (queued)──► table jobs ◄──prend le job── worker
-    ▲                                                     │  progression         │
-    └──────GET /admin/downloads (toutes les 1,5 s)────────┘◄─────────────────────┘
-                                                                     ollama pull ──► serveur
+Interface ──POST──► API ──INSERT job (queued)──► table jobs ◄──prend le job── worker
+    ▲                                               │  progression          │
+    └─────────────── GET (état, progression) ───────┘◄──────────────────────┘
 ```
 
 - Le worker prend les tâches une par une (`SELECT … FOR UPDATE SKIP LOCKED` : sûr même avec
-  plusieurs workers) et écrit la progression en base toutes les 0,5 s.
-- **Le téléchargement continue même si la page est fermée**, et tous les onglets voient la même
+  plusieurs workers) et écrit la progression en base.
+- **Le travail continue même si la page est fermée**, et tous les onglets voient la même
   progression.
-- **Annulation** : l'API passe la tâche à `cancelled`, le worker s'en aperçoit à la mise à jour
-  suivante et ferme la connexion à Ollama.
 - **Reprise** : au démarrage, le worker remet en file les tâches restées « en cours » (arrêt,
-  redémarrage). Ollama garde les morceaux déjà reçus, donc le téléchargement reprend où il en était.
-- En fin de téléchargement, les capacités et la taille de contexte du modèle sont lues et
-  enregistrées.
-- Pas de doublon : demander deux fois le même modèle sur le même serveur renvoie la même tâche.
+  redémarrage).
 
-La table `jobs` est générique (`kind` + `payload` JSON) : elle sert aussi à **l'indexation des
+La table `jobs` est générique (`kind` + `payload` JSON) : elle sert à **l'indexation des
 documents** (`index_document`, voir §12) et à la **synchronisation des NAS** (`sync_source`,
 §12.6). Chaque tâche a une **priorité** : une pièce jointe du chat passe avant un import de milliers
 de fichiers, et l'indexation des envois manuels avant celle des fichiers du NAS.
 
 Le worker fait tourner quatre boucles en parallèle (`asyncio.gather`) : la file principale
-(téléchargements, indexation), la file des **synchronisations** (une lecture de NAS qui dure ne
-bloque pas l'indexation, qui démarre au fil des fichiers reçus), le **planificateur** (chaque minute,
+(indexation), la file des **synchronisations** (une lecture de NAS qui dure ne bloque pas
+l'indexation, qui démarre au fil des fichiers reçus), le **planificateur** (chaque minute,
 programme les synchronisations arrivées à échéance, sans doublon) et les **relevés de monitoring**.
 
 ### 4.5 Gestion des erreurs
@@ -291,11 +297,12 @@ programme les synchronisations arrivées à échéance, sans doublon) et les **r
 
 1. `alembic upgrade head` : applique les migrations ;
 2. `python -m app.seed` :
-   - crée **si absents** le superAdmin et les modèles du catalogue (`CATALOG_PROFILE`) ;
-   - crée ou **met à jour** les serveurs de la configuration : « Ollama Docker »
-     (`OLLAMA_BASE_URL`) et, en dev, « Ollama Mac (GPU) » (`OLLAMA_HOST_URL`) ;
-   - au tout premier démarrage, choisit le serveur principal : celui du Mac s'il répond déjà,
-     sinon Docker. Ensuite, c'est le choix fait dans l'interface qui compte ;
+   - crée **si absent** le superAdmin ;
+   - crée ou **met à jour** le serveur « vLLM » de la configuration (`VLLM_URLS` : une adresse par
+     instance) ; au tout premier démarrage, il devient le serveur principal. Ensuite, c'est le
+     choix fait dans l'interface qui compte ;
+   - déclare les modèles servis par les instances, avec le nom, les capacités et les réglages du
+     catalogue, et leur donne les rôles par défaut encore libres (§5.5) ;
 3. `uvicorn` : `--reload` en dev, plusieurs workers en prod.
 
 Le seed tourne **avant** uvicorn pour éviter que plusieurs workers ne le lancent en parallèle.
@@ -311,18 +318,20 @@ Définie dans [backend/app/llm/provider.py](backend/app/llm/provider.py) :
 | Méthode | Rôle |
 |---|---|
 | `health()` | En ligne ? version ? |
-| `list_installed()` | Modèles présents sur le serveur, avec leur taille |
-| `show(tag)` | Capacités (`vision`, `tools`, `thinking`, `embedding`…), contexte max, famille, quantification |
-| `pull(tag)` | Téléchargement, avec un flux de progression |
-| `delete(tag)` | Suppression du disque |
-| `chat_stream(tag, messages, options, keep_alive, think)` | Génération en streaming (contenu et raisonnement) |
+| `list_installed()` | Modèles servis par le serveur |
+| `running_models()` | Modèles chargés (avec vLLM : les mêmes, chaque instance garde le sien en mémoire) |
+| `show(tag)` | Contexte max du modèle servi (`max_model_len`) |
+| `chat_stream(tag, messages, options, think, tools)` | Génération en streaming (contenu, raisonnement, appels d'outils) |
 | `embed(tag, texts)` | Vectorisation (pour le RAG) |
 
-[OllamaProvider](backend/app/llm/ollama_provider.py) l'implémente avec la bibliothèque officielle
-`ollama` et traduit les erreurs en `ProviderError`. [registry.py](backend/app/llm/registry.py)
+[VllmProvider](backend/app/llm/vllm_provider.py) l'implémente sur l'API compatible OpenAI de vLLM
+(`/v1/models`, `/v1/chat/completions`, `/v1/embeddings`) avec `httpx`, et traduit les erreurs en
+`ProviderError`. Un serveur peut regrouper **plusieurs instances** (une par modèle : vLLM ne sert
+qu'un modèle par instance) : `base_url` contient leurs adresses séparées par des virgules, et chaque
+appel part vers l'instance qui sert le modèle demandé. [registry.py](backend/app/llm/registry.py)
 associe chaque serveur enregistré en base à un client, gardé en cache.
 
-**Ajouter un autre moteur** (MLX, LM Studio, vLLM…) :
+**Ajouter un autre moteur** :
 
 1. ajouter une valeur à `ProviderKind` ;
 2. écrire une classe qui implémente `LLMProvider` ;
@@ -337,8 +346,8 @@ Chaque modèle déclaré (table `llm_models`) porte :
 - **son serveur** (`provider_id`) : on peut avoir le même tag sur plusieurs serveurs ;
 - **sa catégorie** : `chat`, `code`, `vision` ou `embedding` (les modèles d'embeddings ne sont
   jamais proposés dans le chat) ;
-- **ses capacités et son contexte max**, lus automatiquement via `show()` ;
-- **ses réglages** (`params`, en JSON) : `temperature`, `top_p`, `num_ctx`, `keep_alive`, `think` ;
+- **ses capacités** (catalogue) **et son contexte max** (lu sur le serveur via `show()`) ;
+- **ses réglages** (`params`, en JSON) : `temperature`, `top_p`, `num_ctx`, `think` ;
 - **ses drapeaux** `is_enabled`, `is_default_strong`, `is_default_fast`, `is_default_embedding`.
 
 Il y a au plus **un** modèle par défaut par type : `set_default()` retire le drapeau aux autres.
@@ -356,34 +365,43 @@ pour ses modèles. Dans Administration › Serveurs, cliquer sur un autre serveu
    drapeaux « par défaut », et les conversations sont redirigées vers lui ;
 3. marque la cible comme principale.
 
-Les modèles déjà téléchargés restent sur l'ancien serveur. Revenir en arrière est donc
-instantané, sans nouveau téléchargement.
+Les modèles que la cible ne sert pas restent déclarés, marqués « Pas servi ici », jusqu'à ce que
+leur instance y soit lancée. Revenir en arrière est instantané.
 
-Les serveurs **gérés par la configuration** (`config_key` = `docker` ou `host`) ont une adresse
-définie par le `.env`, resynchronisée à chaque démarrage : elle n'est pas modifiable dans
-l'interface, et ces serveurs ne peuvent pas être supprimés (seulement désactivés). Les serveurs
+Le serveur **géré par la configuration** (`config_key` = `vllm`) a ses adresses
+définies par `VLLM_URLS`, resynchronisées à chaque démarrage : elles ne sont pas modifiables dans
+l'interface, et ce serveur ne peut pas être supprimé (seulement désactivé). Les serveurs
 ajoutés depuis l'interface (`config_key` vide) se modifient librement.
 
 ### 5.4 Des réglages aux paramètres d'appel
 
 `chat_options()` ([services/llm_service.py](backend/app/services/llm_service.py)) convertit les
-réglages stockés en paramètres Ollama :
+réglages stockés en paramètres d'appel :
 
 ```python
-{"options": {"temperature": 0.7, "num_ctx": 16384}, "keep_alive": "10m", "think": True}
+{"options": {"temperature": 1.0, "top_p": 0.95, "num_ctx": 32768}, "think": True}
 ```
 
-- Une valeur vide (`None`) n'est pas envoyée : Ollama applique alors sa valeur par défaut.
-- `think` n'est transmis **qu'aux modèles qui ont la capacité `thinking`**, sinon Ollama renverrait
-  une erreur.
-- `num_ctx` est **fixé explicitement** : la valeur par défaut d'Ollama est trop petite pour de
-  longues conversations ou du RAG.
+- Une valeur vide (`None`) n'est pas envoyée : le modèle garde sa valeur par défaut.
+- `think` n'est transmis **qu'aux modèles qui ont la capacité `thinking`** (dans
+  `chat_template_kwargs.enable_thinking` pour vLLM), sinon leur modèle de conversation l'ignorerait
+  ou échouerait.
+- `num_ctx` limite l'historique envoyé ; le plafond réel est le `--max-model-len` de l'instance.
 
-### 5.5 Catalogue initial
+### 5.5 Catalogue
 
-[backend/app/catalog.yaml](backend/app/catalog.yaml) contient deux profils, `dev` et `prod`, et
-n'est lu qu'au premier démarrage (quand la table des modèles est vide). Ensuite, la base est la
-seule source de vérité.
+[backend/app/catalog.yaml](backend/app/catalog.yaml) décrit les modèles que Jarvis sait servir :
+nom affiché, catégorie, capacités, réglages (ex. Gemma 4 31B : température 1.0, top_p 0.95). Les
+modèles réellement servis sont découverts sur les instances vLLM (`sync_vllm_models`, à chaque
+démarrage du backend) :
+
+- un modèle servi et inconnu est déclaré avec les informations du catalogue ;
+- les rôles par défaut (Rapide, Fort, embeddings) encore libres vont au premier modèle servi de
+  chaque type, **dans l'ordre du catalogue** : Qwen 3.5 9B passe avant Qwen 3.5 4B, etc. ;
+- les modèles de chat du catalogue non servis ici sont déclarés quand même (prévus pour une autre
+  machine) ; seul rôle possible pour eux : « Fort » (Gemma 4 31B l'est donc partout, grisé sur le
+  Mac de développement) ;
+- un modèle déjà déclaré n'est plus touché : les réglages faits dans l'interface priment.
 
 ---
 
@@ -393,8 +411,8 @@ seule source de vérité.
 users                         llm_providers
 ├─ id                         ├─ id
 ├─ email (unique)             ├─ name (unique), description
-├─ full_name                  ├─ kind ("ollama"), base_url
-├─ hashed_password (argon2)   ├─ config_key (docker|host|NULL, unique)
+├─ full_name                  ├─ kind ("vllm"), base_url (adresses des instances)
+├─ hashed_password (argon2)   ├─ config_key (vllm|NULL, unique)
 ├─ role (user|admin|superadmin)├─ is_active, is_primary
 ├─ is_active                  └─ created_at
 └─ created_at                        │ 1
@@ -418,7 +436,7 @@ messages
 └─ created_at
 
 jobs                    ← file des tâches de fond (worker)
-├─ id, kind (pull_model|index_document|sync_source), payload (jsonb), priority
+├─ id, kind (index_document|sync_source), payload (jsonb), priority
 ├─ status (queued|running|done|error|cancelled), progress (jsonb), error
 └─ created_at, started_at, finished_at
 
@@ -427,8 +445,8 @@ monitoring_system_samples    ← relevé machine + base toutes les 10 s (moyenne
 ├─ machine_label, cpu_count : renseignés quand la mesure vient de l'agent du Mac
 ├─ swap_out_bytes_per_s (écriture du swap), memory_pressure_percent (Mac)
 └─ created_at
-monitoring_provider_samples  ← relevé de chaque serveur Ollama actif (provider_id, cascade)
-└─ online, latency_ms, loaded_models (jsonb), ram_bytes, vram_bytes, created_at
+monitoring_provider_samples  ← relevé de chaque serveur de modèles actif (provider_id, cascade)
+└─ online, latency_ms, loaded_models (jsonb : [{"tag"}]), created_at
 monitoring_llm_requests      ← une ligne par réponse générée
 ├─ user_id, model_id, provider_id (SET NULL) + model_tag, provider_name (conservés)
 └─ status (ok|error|cancelled), prompt/completion_tokens, ttft_ms, duration_ms,
@@ -489,7 +507,9 @@ document_chunks              ← passages indexés (document_id, cascade)
 ### 7.3 Choix du modèle dans le chat
 
 Modèle effectif = le premier disponible parmi : **sélection de l'utilisateur** → **modèle de la
-conversation** → **« Fort » par défaut** → **premier modèle activé**. Il est envoyé avec chaque
+conversation** → **« Rapide » (par défaut)** → **« Fort »** → **premier modèle activé**, en
+ignorant pour les trois derniers les modèles que la machine ne sert pas. Le sélecteur est une
+seule liste : Rapide, Fort, les autres modèles servis, puis ceux qui ne le sont pas (grisés). Il est envoyé avec chaque
 message, et le backend le mémorise sur la conversation.
 
 ### 7.4 Rôles et routes
@@ -515,11 +535,11 @@ Un conteneur Docker **n'est pas une machine virtuelle** : c'est un processus iso
 
 **Sur un serveur Linux (prod)**, le noyau contient le pilote NVIDIA. Le *NVIDIA Container Toolkit*
 « prête » le GPU au conteneur (`deploy.resources.reservations.devices` dans le compose) :
-Ollama l'utilise à vitesse quasi native.
+vLLM l'utilise à vitesse native.
 
 ```
 ┌──────────────── Serveur Linux ────────────────┐
-│   [ollama]   [backend]   [db]   [nginx]       │
+│   [vllm]   [backend]   [db]   [nginx]         │
 │        │  partagent le même noyau              │
 │  ┌─────▼──────────── Noyau Linux ─────────┐    │
 │  │  pilote NVIDIA → /dev/nvidia0          │    │
@@ -531,8 +551,8 @@ Ollama l'utilise à vitesse quasi native.
 **Sur Mac (dev)**, il n'y a pas de noyau Linux. Docker Desktop lance donc une **VM Linux cachée**
 dans laquelle tournent les conteneurs. Cette VM ne voit que du matériel virtuel : Apple ne permet
 pas d'y faire passer le GPU, et Linux n'a de toute façon aucun pilote pour **Metal**, la technologie
-GPU d'Apple. Ollama dans Docker sur Mac tournerait donc **uniquement sur le CPU**, environ 5 à 10
-fois plus lentement.
+GPU d'Apple. Un modèle dans Docker sur Mac tournerait donc **uniquement sur le CPU**, environ 5 à
+10 fois plus lentement.
 
 ```
 ┌──────────────────────── macOS ─────────────────────────┐
@@ -540,51 +560,52 @@ fois plus lentement.
 │  │  [backend]  [db]                                 │  │
 │  │  matériel virtuel : CPU ✅ RAM ✅ GPU ❌           │  │
 │  └───────────────┬──────────────────────────────────┘  │
-│                  │ host.docker.internal:11434           │
-│  Ollama (natif) ◄┘ → Metal → GPU du M2                  │
+│                  │ host.docker.internal:8101, 8102…     │
+│  vllm-metal ◄────┘ → Metal → GPU de la puce Apple       │
 └────────────────────────────────────────────────────────┘
 ```
 
 **Conséquence mesurée** sur un Mac M2 (8 cœurs, tous alloués à Docker) : ~5 tokens/s pour un
-modèle de 0,8 B, et moins de 1 token/s estimé pour le 9 B « Fort ». Sur le GPU via Metal, le même
-9 B produit 12 à 18 tokens/s.
+modèle de 0,8 B sur le CPU, contre 12 à 18 tokens/s pour un 9 B sur le GPU via Metal.
 
-**D'où deux serveurs en dev**, tous deux déclarés automatiquement, avec la **bascule dans
-l'interface** (Administration › Serveurs, voir §5.3) :
+**D'où vLLM hors de Docker sur Mac** : `make vllm` ([scripts/vllm_mac.py](scripts/vllm_mac.py))
+installe une instance **vllm-metal** par modèle, décrite dans un fichier de `vllm/` (une ligne par
+instance : port, part de mémoire, contexte, poids Hugging Face au format MLX, noms servis, options
+vLLM), sous forme de LaunchAgents qui démarrent avec la session :
 
-| Serveur | Adresse vue du backend | Ollama | Pour qui |
-|---|---|---|---|
-| « Ollama Docker » | `http://ollama:11434` (`OLLAMA_BASE_URL`) | conteneur `ollama` : CPU sur Mac, GPU sur Linux + NVIDIA | démarrage immédiat, PC Linux avec GPU |
-| « Ollama Mac (GPU) » | `http://host.docker.internal:11434` (`OLLAMA_HOST_URL`) | application Ollama installée sur macOS (Metal) | usage réel sur Mac |
+| Fichier | Machine | Instances |
+|---|---|---|
+| `vllm/mac-16go.conf` | Mac de développement 16 Go | 8101 : Qwen 3.5 9B (« Rapide » ; « Fort » = Gemma, grisé), 8102 : Qwen3 Embedding 0.6B |
+| `vllm/mac-96go.conf` | Mac Studio 96 Go (prod) | 8101 : Gemma 4 31B, 8102 : Qwen 3.5 9B (« Rapide »), 8103 : Qwen3 Embedding 0.6B |
 
-`host.docker.internal` est une adresse spéciale qui désigne la machine hôte. Le backend et le
-worker peuvent donc joindre les deux serveurs en même temps, et la bascule ne demande aucun
-redémarrage. Le conteneur `ollama` reste démarré même s'il n'est pas utilisé : sans modèle
-chargé, il ne consomme presque pas de mémoire.
+`host.docker.internal` est une adresse spéciale qui désigne la machine hôte : le backend et le
+worker joignent les instances par `VLLM_URLS`. Les modèles Gemma 4 utilisent le modèle de
+conversation `vllm/templates/tool_chat_template_gemma4.jinja` (appels d'outils et raisonnement).
 
 ### 8.2 Comparatif
 
 | | Dev (`docker-compose.yml`) | Prod (`make prod`) |
 |---|---|---|
 | Lancement | `docker compose up -d`, sans `.env` obligatoire (valeurs de dev par défaut) | `make prod`, `.env.prod` obligatoire (refus si `CHANGE_ME`) |
-| Ollama | « Ollama Docker » et « Ollama Mac (GPU) », au choix dans l'interface | Selon la machine (ci-dessous) |
-| Modèles initiaux | Bouton « Les télécharger » (worker), une fois le serveur choisi | Téléchargés par le worker au démarrage (`PULL_MODELS_ON_START`) |
+| Modèles | Instances vllm-metal du Mac (`make vllm`, `vllm/mac-16go.conf`) | Selon la machine (ci-dessous) |
+| Poids des modèles | Téléchargés par vLLM (Hugging Face) au premier lancement d'une instance | Idem |
 | Worker | Service `worker` (même image que le backend) | Idem |
 | Backend | Cible `dev` : code monté en volume, `--reload` | Cible `prod` : code copié, utilisateur non-root, 2 workers |
 | Frontend | Cible `dev` : Vite + rechargement à chaud, code monté, `node_modules` propres au conteneur | Build statique servi par nginx, qui fait proxy de `/api` |
 | Ports publiés | `FRONTEND_PORT` (5173), `BACKEND_PORT` (8000), `DB_PORT` (5432) | **Uniquement** `HTTP_PORT` (nginx) |
 | Redémarrage de la machine | Seul le worker repart | Tout repart (`restart: unless-stopped`) |
-| Catalogue | `standard` | `CATALOG_PROFILE` : `standard` (défaut Mac) ou `large` (défaut Linux) |
 | Swagger `/api/docs` | Activé | Désactivé |
 
 **Variantes de prod** : `make prod` détecte la machine (`uname`, présence de `nvidia-smi`) et
 assemble les fichiers ; `make prod PLATFORM=…` force le choix.
 
-| `PLATFORM` | Fichiers | Serveurs Ollama déclarés |
+| `PLATFORM` | Fichiers | Modèles |
 |---|---|---|
-| `mac` | `docker-compose.prod.yml` + `docker-compose.prod-mac.yml` | « Ollama Mac (GPU) » seulement (`OLLAMA_BASE_URL` vide, `OLLAMA_HOST_URL` = `host.docker.internal`) : un Ollama dans Docker n'aurait pas le GPU |
-| `nvidia` | `docker-compose.prod.yml` + `docker-compose.prod-nvidia.yml` + profil `ollama-docker` | « Ollama Docker », avec le GPU réservé pour lui (et pour le worker : relevés NVML) |
-| `cpu` | `docker-compose.prod.yml` + profil `ollama-docker` | « Ollama Docker », processeur uniquement |
+| `mac` | `docker-compose.prod.yml` + `docker-compose.prod-mac.yml` | Instances vllm-metal du Mac Studio (`make vllm VLLM_CONF=vllm/mac-96go.conf`), `VLLM_URLS` = `host.docker.internal:8101,8102,8103` |
+| `nvidia` | `docker-compose.prod.yml` + `docker-compose.prod-nvidia.yml` | vLLM dans Docker (`vllm-fast` : Qwen 3.5 9B FP8, « Rapide » ; `vllm-chat` : Gemma 4 31B, « Fort » ; `vllm-embed` : Qwen3 Embedding 0.6B), GPU partagé entre eux (et le worker : relevés NVML) |
+
+Sans Mac ni GPU NVIDIA détecté (`PLATFORM=none`), `make prod` s'arrête avec un message : vLLM
+demande un GPU, il n'y a pas de mode processeur seul.
 
 Le frontend du conteneur a son propre dossier `node_modules` (volume anonyme `/app/node_modules`) :
 les binaires natifs de Vite diffèrent entre macOS et Linux, il ne faut donc pas partager ceux du
@@ -595,14 +616,13 @@ Mac.
 | Volume | Contenu |
 |---|---|
 | `db_data` | Base PostgreSQL |
-| `ollama_models` | Modèles téléchargés (plusieurs Go) : ils survivent aux redémarrages et aux mises à jour |
+| `hf_cache` | Prod NVIDIA : poids des modèles téléchargés par vLLM (plusieurs dizaines de Go), conservés entre les redémarrages |
 | `documents_data` | Documents envoyés dans Jarvis (base de connaissances, pièces jointes) : **à sauvegarder** avec la base |
 
-En mode GPU Mac, les modèles sont stockés par l'application Ollama du Mac (`~/.ollama/models`).
-Les deux stockages sont **indépendants** : chaque serveur Ollama a ses propres modèles, et une
-bascule ne copie rien. L'API `/admin/providers` renvoie pour chaque serveur `installed_models`
-(tag, taille), `installed_bytes` et `storage` (emplacement), affichés dans Administration › Serveurs.
-⚠️ `docker compose down -v` supprime les volumes, donc la base **et** les modèles du conteneur.
+Sur Mac, les poids sont dans le cache Hugging Face du Mac (`~/.cache/huggingface`), hors de
+Docker. L'API `/admin/providers` renvoie pour chaque serveur `installed_models` (modèles servis) et
+`missing_models` (modèles activés qu'il ne sert pas), affichés dans Administration › Serveurs.
+⚠️ `docker compose down -v` supprime les volumes, donc la base.
 
 ---
 
@@ -618,14 +638,10 @@ Toutes les variables sont lues par [core/config.py](backend/app/core/config.py).
 | `JWT_SECRET` | dev : valeur fournie · prod : obligatoire | Clé de signature des jetons, 32 caractères minimum |
 | `JWT_EXPIRE_MINUTES` | `10080` (7 j) | Durée de validité d'une session |
 | `SUPERADMIN_EMAIL` / `_PASSWORD` | dev : `admin@jarvis.local` / `jarvis-admin` | Premier superAdmin (1er démarrage uniquement) |
-| `OLLAMA_BASE_URL` | `http://ollama:11434` | Adresse du serveur « Ollama Docker », resynchronisée à chaque démarrage ; vide = pas de serveur Docker (prod Mac) |
-| `OLLAMA_HOST_URL` | dev et prod Mac : `http://host.docker.internal:11434` · prod Linux : vide | Adresse du serveur « Ollama Mac (GPU) » ; vide = serveur non proposé |
-| `OLLAMA_DOCKER_GPU` | `false` (`true` avec `docker-compose.prod-nvidia.yml`) | Le conteneur Ollama a un GPU NVIDIA (description du serveur) |
-| `PULL_MODELS_ON_START` | `false` (prod : `true`) | Au démarrage du worker : télécharger les modèles activés absents du serveur utilisé, et lire les capacités des modèles déjà présents |
-| `CATALOG_PROFILE` | `standard` | Catalogue du 1er démarrage : `standard` (16 à 32 Go) ou `large` (GPU 24 Go, Mac 48 Go et plus) ; anciens noms `dev` / `prod` acceptés |
+| `VLLM_URLS` | dev : `host.docker.internal:8101,8102` · prod Mac : `…:8101,8102,8103` · prod NVIDIA : `vllm-chat`, `vllm-embed` | Adresses des instances vLLM (une par modèle), séparées par des virgules : serveur « vLLM », resynchronisé à chaque démarrage |
+| `HF_TOKEN` | vide | Prod NVIDIA : jeton Hugging Face, facultatif (modèles publics) |
 | `CORS_ORIGINS` | dev : déduit de `FRONTEND_PORT` | Origines autorisées, séparées par des virgules |
 | `WEB_CONCURRENCY` | `2` | Workers uvicorn en prod |
-| `OLLAMA_MAX_LOADED_MODELS` | `2` | Prod Linux : modèles gardés en mémoire GPU simultanément |
 | `HTTP_PORT` | `80` | Prod : port publié par nginx |
 | `FRONTEND_PORT` / `BACKEND_PORT` / `DB_PORT` | `5173` / `8000` / `5432` | Dev : ports exposés sur la machine |
 | `API_PROXY_TARGET` | `http://localhost:8000` | Dev : cible du proxy `/api` de Vite (`http://backend:8000` dans Docker) |
@@ -643,7 +659,7 @@ Toutes les variables sont lues par [core/config.py](backend/app/core/config.py).
 | `VITE_USE_POLLING` | `true` (Docker) | Vite scrute les fichiers : rechargement fiable du code dans Docker sur Mac |
 
 > Le superAdmin n'est créé qu'**une fois** : ensuite, il se gère depuis l'interface. Les adresses
-> des serveurs « Ollama Docker » et « Ollama Mac (GPU) » suivent toujours la configuration. Le
+> du serveur « vLLM » suivent toujours la configuration (`VLLM_URLS`). Le
 > choix du serveur utilisé, lui, est enregistré en base et se fait dans l'interface. Les serveurs
 > ajoutés depuis l'interface ne sont jamais modifiés par la configuration.
 
@@ -656,17 +672,16 @@ Toutes les variables sont lues par [core/config.py](backend/app/core/config.py).
 - **Plusieurs serveurs d'inférence** : chaque modèle est rattaché à un serveur. Exemple : petits
   modèles sur un serveur, gros modèle sur un autre GPU. Ajouter un serveur se fait depuis
   l'interface, sans redémarrage.
-- **Tâches longues hors de l'API** : les téléchargements (et demain l'indexation RAG) passent
+- **Tâches longues hors de l'API** : l'indexation RAG et la synchronisation des NAS passent
   par la table `jobs` et le worker. L'API reste réactive, et l'état est partagé par toutes ses
   instances.
-- **Ollama** gère une file d'attente par modèle. Les variables `OLLAMA_NUM_PARALLEL` et
-  `OLLAMA_MAX_LOADED_MODELS` règlent le parallélisme selon la mémoire GPU.
+- **vLLM** sert plusieurs conversations à la fois sur un même modèle (batching continu, cache
+  paginé) : la part de mémoire GPU de chaque instance (`--gpu-memory-utilization`) fixe combien de
+  conversations tiennent en même temps.
 - **Évolutions possibles** :
   - répartition de charge d'un même modèle sur plusieurs serveurs (stratégie dans `registry.py`) ;
   - plusieurs workers (`deploy.replicas`) : la prise de tâche est déjà verrouillée
-    (`SKIP LOCKED`). Seule la remise en file au démarrage serait à affiner ;
-  - moteur haute performance (vLLM) pour de nombreux utilisateurs simultanés, via un nouveau
-    `LLMProvider`.
+    (`SKIP LOCKED`). Seule la remise en file au démarrage serait à affiner.
 
 ---
 
@@ -679,7 +694,7 @@ Toutes les variables sont lues par [core/config.py](backend/app/core/config.py).
 | Autorisations | Vérifiées **côté backend** à chaque route (`CurrentUser`, `AdminUser`, `SuperAdminUser`) |
 | Isolation des données | Un utilisateur n'accède qu'à ses conversations (404 sinon) |
 | Hiérarchie des rôles | Un admin ne gère que les comptes « user » ; personne ne peut changer son propre rôle ni se désactiver |
-| Réseau (prod) | Seul nginx est exposé. Ollama (qui n'a **aucune authentification**) reste interne |
+| Réseau (prod) | Seul nginx est exposé. vLLM (lancé **sans authentification**) reste interne : réseau Docker, ou la machine elle-même sur Mac |
 | Conteneur backend (prod) | Utilisateur non-root `jarvis` |
 | Secrets | `.env` et `.env.prod` ignorés par git ; modèles `*.example` fournis |
 | Mot de passe des NAS | Chiffré en base (Fernet, clé dérivée de `JWT_SECRET`), jamais renvoyé par l'API ; détails de connexion visibles des seuls admins. Changer `JWT_SECRET` oblige à le ressaisir |
@@ -779,15 +794,11 @@ devis », « traduis : merci pour votre accueil ») atteint 0,55 à 0,66 et reç
 de `num_ctx` sont renvoyés au modèle (le dernier échange est toujours gardé). Sans cette limite, une
 longue conversation faisait relire 8 000 tokens à chaque question (~1 min sur un M2).
 
-**Délai avant le premier mot** : le modèle reste chargé (`keep_alive`) ; le délai vient surtout de la
-**lecture du prompt** (≈ 150–250 tokens/s sur un M2). Pour l'éviter au maximum :
-
-- le chat appelle `POST /models/{id}/load` dès qu'un modèle est choisi : il est chargé avec les
-  **mêmes options** que le chat (`num_ctx`…), sinon Ollama le rechargerait au premier message ;
-  le modèle d'embeddings est préchargé en même temps (recherche dans la base) ;
-- pendant l'attente, des événements `status` disent ce qui se passe vraiment (« Recherche dans les
-  documents… », « Lecture des documents… », ou « Chargement du modèle en mémoire… » s'il n'est pas
-  chargé).
+**Délai avant le premier mot** : avec vLLM, chaque modèle reste chargé dans son instance ; le délai
+vient surtout de la **lecture du prompt** (≈ 150–250 tokens/s sur un M2, bien plus sur un GPU de
+production). vLLM garde en cache le début des prompts déjà lus (*prefix caching*) : l'historique
+d'une conversation n'est pas relu à chaque question. Pendant l'attente, des événements `status`
+disent ce qui se passe vraiment (« Recherche dans les documents… », « Lecture des sources… »).
 
 ### 12.5 Stockage et droits
 
@@ -846,13 +857,14 @@ planificateur (worker, chaque minute) ── source à échéance ? ──► jo
 
 **Toujours** : la recherche part avant la réponse, en parallèle de celle dans les documents.
 
-**Auto** : le modèle reçoit un outil `web_search` (« tools » d'Ollama) et décide lui-même :
+**Auto** : le modèle reçoit un outil `web_search` (appel d'outils au format OpenAI, analysé par
+le `--tool-call-parser` de vLLM) et décide lui-même :
 
 ```
 1er appel (outil proposé) ──► pas d'appel d'outil : c'est la réponse (aucun surcoût)
             │
             └─► web_search(query) ──► recherche + lecture (ci-dessous) ──► message « tool »
-                                       2e appel : le modèle reprend avec les pages (cache d'Ollama :
+                                       2e appel : le modèle reprend avec les pages (cache de vLLM :
                                        seul le nouveau texte est lu)   … au plus 2 recherches
 ```
 
@@ -887,19 +899,19 @@ question ──► SearXNG (conteneur, JSON) ──► 8 résultats
 - **Budget** : avec Internet, les passages de la base passent de 35 % à 20 % de `num_ctx`.
 - **Sécurité** :
   - les pages ne sont lues que sur des adresses **publiques**, vérifiées à chaque requête, y compris
-    après une redirection (`_public_only`) : jamais la base, Ollama, le NAS ou le réseau local ;
+    après une redirection (`_public_only`) : jamais la base, vLLM, le NAS ou le réseau local ;
   - les pages sont présentées au modèle comme des **informations, pas des consignes** (protection
     contre les instructions cachées dans une page) ;
   - SearXNG n'a **aucun port ouvert** : seul le backend l'interroge.
 - **Confidentialité** : seule la recherche sort (mots-clés de la question). Les documents et les
   conversations ne quittent pas la machine.
 
-### 12.8 Export des réponses (PDF / Word)
+### 12.8 Fichiers fabriqués (PDF / Word / Excel / PowerPoint)
 
-`GET /api/conversations/{id}/messages/{message_id}/export?format=pdf|docx` (réponses de Jarvis
-seulement, conversation de l'utilisateur), service `app/services/export.py` :
+Fabriqués **seulement à la demande** (outil `create_file`, ci-dessous ; pas de bouton d'export sous
+les réponses). Mise en page : service `app/services/export.py` :
 
-- le Markdown de la réponse (+ la liste des sources, avec feuille et lignes) est analysé une fois
+- le Markdown du fichier (+ la liste des sources éventuelles) est analysé une fois
   par **markdown-it** (HTML brut désactivé : le texte du modèle ne peut pas injecter de balises) ;
 - **PDF** : HTML + CSS mis en page par **WeasyPrint** (A4, en-tête nom + date, « page / total »).
   Aucun protocole autorisé pour les ressources : une image du Markdown n'est jamais téléchargée.
@@ -907,7 +919,113 @@ seulement, conversation de l'utilisateur), service `app/services/export.py` :
 - **Word** : python-docx construit le document à partir des mêmes éléments (titres, listes,
   tableaux avec en-tête coloré, code, citations, liens cliquables). Les listes numérotées sont
   écrites en clair pour ne pas continuer d'une liste à l'autre ;
+- **Excel** (`export_xlsx.py`, openpyxl) : un tableau = une feuille nommée d'après le titre qui le
+  précède ; « 12 000 € », « 8 500,50 », « 15 % », « 3 k€ » deviennent des nombres avec leur format ;
+  une ligne « Total… » reçoit des formules `SUM()` ; en-tête coloré, filtres, 1re ligne figée. Le
+  texte hors tableaux va dans une feuille « Notes » ;
+- **PowerPoint** (`export_pptx.py`, python-pptx, 16:9) : diapo de titre à la couleur de l'agence,
+  puis une diapo par titre `#`/`##`, une diapo « (suite) » quand le contenu déborde (9 lignes ou
+  9 lignes de tableau) ; pied de page et numéro ;
 - la mise en page tourne dans un thread (`asyncio.to_thread`) : elle ne bloque pas les autres requêtes.
+
+**Fiche de style** (`FileStyle`, tout facultatif, sinon style maison) : `font`, `font_size`, `color`,
+`text_color` (hexa ou nom : « bordeaux », « bleu marine »…), `landscape`, `cover_page`, `header`,
+`footer`, `page_numbers`, `line_spacing`, `dark` (diapos sur fond sombre). Les valeurs illisibles
+sont ignorées (une police n'accepte que lettres, chiffres, espaces et tirets : rien ne peut sortir
+du CSS). Côté PDF, une police absente de l'image Docker est remplacée par Liberation/DejaVu.
+
+**Schémas** (`app/services/diagram.py`) : un bloc ```dot (Graphviz, installé dans l'image Docker) ou
+```mermaid (organigrammes `graph`/`flowchart`, convertis en Graphviz) est dessiné : SVG dans le PDF,
+PNG 200 ppp dans Word et PowerPoint (une diapo par schéma), ignoré dans Excel ; style aux couleurs
+du document. Le modèle décrit le schéma en quelques lignes au lieu de le dessiner en caractères
+(bien moins de tokens). Les attributs Graphviz qui lisent des fichiers (image, shapefile,
+imagepath, fontpath…) sont refusés ; 20 000 caractères et 15 s au plus. Un schéma illisible reste
+un bloc de code.
+
+**Fichiers fabriqués par le chat** (`app/services/file_tool.py`) : l'outil `create_file` (format,
+titre, contenu Markdown, style) est proposé aux modèles qui savent décider (`web_search.can_decide` :
+outils + au moins 7 milliards), en plus de `web_search` en mode Auto, **et seulement si la question
+parle d'un fichier** (`file_tool.asked` : fichier, Word, PDF, Excel, PowerPoint, diapo, document,
+télécharger, exporter…) ou si la réponse précédente en a fabriqué un (retouche). Sans ces mots,
+l'outil n'est pas proposé : pas de fichier sans raison, et un prompt plus court. La consigne du
+prompt système (et la description de l'outil) précise : seulement sur demande explicite. La boucle d'outils de `send_message` exécute
+chaque appel (4 tours au plus, 3 fichiers par réponse, aucun outil au dernier tour) ; un appel
+invalide renvoie l'erreur au modèle pour qu'il corrige ; un fichier coupé parce que le contexte est
+plein (`ChatChunk.truncated`, `finish_reason` « length ») lui demande de refaire plus court. Quand
+l'outil est proposé, la moitié du contexte est gardée pour la réponse (`FILE_OUTPUT_SHARE`). Le fichier n'est **pas stocké** : sa
+description est enregistrée dans `messages.files` (JSONB) et il est mis en page au téléchargement,
+`GET /api/conversations/{id}/messages/{message_id}/files/{n}` (tous les fichiers de la réponse en
+ZIP : `…/files`). Événement SSE `files` (liste complète) ; statut « Rédaction du fichier… » dès que
+vLLM annonce l'appel (`ChatChunk.tool_started`). Comme dans Claude, la réponse présente chaque fichier
+(son rôle, quelques puces sur son contenu) et l'interface affiche une carte par fichier (icône,
+titre, « Document · PDF », clic = téléchargement) puis « Tout télécharger » s'il y en a plusieurs.
+
+**Taille du prompt** (`app/services/prompt_budget.py`) : avant chaque appel au modèle, `fit` vérifie
+que consignes + outils + historique + documents + pages web tiennent dans le contexte du modèle en
+gardant 30 % pour la réponse (estimation prudente : 3 caractères par token). Sinon il retire les plus
+anciens échanges, puis raccourcit les plus longs documents ou résultats d'outils, et en dernier
+recours la question (début et fin gardés). Si le serveur refuse quand même (« maximum context
+length »), la génération réessaie avec 30 % de marge en plus (2 fois au plus).
+
+**Actions sur les messages** : `SendMessageIn.edit_from` (id d'une question) supprime cette question
+et la suite avant le nouvel échange (modifier une question, relancer une réponse) ;
+`POST /api/conversations/{id}/fork {"message_id"}` crée une conversation « (suite) » avec les messages
+jusqu'à celui-ci et sa réponse (les pièces jointes ne sont pas copiées).
+
+### 12.8 bis Bouton « Réflexion »
+
+Les Qwen 3.x répondent avec ou sans phase de réflexion (`chat_template_kwargs.enable_thinking`),
+mais ne choisissent pas seuls (contrairement à Claude). C'est donc l'utilisateur qui décide :
+bouton **Réflexion** sous la zone de saisie (mémorisé dans le navigateur, désactivé par défaut),
+envoyé dans `SendMessageIn.think`. Il s'applique aux modèles qui savent raisonner, sauf ceux dont
+le réglage `think` est `false` (réflexion coupée par l'admin) ; sans le champ, le réglage
+du modèle s'applique. `GET /models` retire la capacité `thinking` des modèles dont la réflexion est
+coupée : le bouton et l'ampoule du sélecteur n'apparaissent pas pour eux.
+
+### 12.8 ter Modèle « Fort » des grosses machines : Gemma 4 31B
+
+Choisi pour un GPU NVIDIA de 48 Go ou un Mac Studio de 96 Go (meilleur généraliste à cette taille,
+langues européennes). Il se pilote comme Qwen : outils (`--tool-call-parser gemma4`), réflexion
+(`--reasoning-parser gemma4`, `chat_template_kwargs.enable_thinking`, désactivée par défaut), avec
+le modèle de conversation de vLLM 0.34.0 copié dans `vllm/templates/tool_chat_template_gemma4.jinja`
+(non fourni dans les paquets vLLM). Réglages recommandés par Google : température 1.0, top_p 0.95.
+
+| Machine | Fichier | Fort | Rapide | Vectorisation |
+|---|---|---|---|---|
+| Linux + GPU NVIDIA 48 Go | `docker-compose.prod-nvidia.yml` | `google/gemma-4-31B-it-qat-w4a16-ct` (4 bits officiel, 23 Go) | `RedHatAI/Qwen3.5-9B-FP8-dynamic` (instance `vllm-fast`) | `Qwen/Qwen3-Embedding-0.6B` |
+| Mac Studio 96 Go | `vllm/mac-96go.conf` | `mlx-community/gemma-4-31B-it-qat-4bit` | `mlx-community/Qwen3.5-9B-4bit` (instance 8102) | `Qwen3-Embedding-0.6B-8bit` |
+
+Le modèle de vectorisation reste celui du Mac de développement : en changer imposerait de
+réindexer la base. Alternatives au catalogue, à comparer sur des questions réelles :
+`qwen3.8-27b`, `mistral-small-3.2-24b` (sans réflexion). Dans `vllm/*.conf`, les fichiers `.jinja`
+sont relatifs au fichier de configuration (`scripts/vllm_mac.py` les résout).
+
+### 12.8 quater Lancer un autre modèle de chat (Administration › Modèles)
+
+Le superAdmin lance un modèle du catalogue « pas servi ici » (menu ⋮ › « Lancer sur cette
+machine »). Jarvis ne pilote ni Docker ni le Mac : l'instance de chat est confiée à un **gardien**,
+`scripts/vllm_slot.py` (Python standard), qui lance `vllm serve` et change de modèle à la demande.
+
+```
+Admin ─POST /admin/models/{id}/launch─▶ backend ──écrit──▶ /slot/chat.json ◀──lit (2 s)── gardien
+                                                                                  │ arrête l'ancien
+Admin ◀─GET /admin/models/launch (3 s)─ backend ◀──lit─── /slot/chat.status.json ◀┘ lance le nouveau
+```
+
+- **Catalogue** (`serve` d'une fiche) : noms servis, poids Mac
+  (MLX) et NVIDIA, options vLLM (`{templates}` = `vllm/templates`), options en plus sur NVIDIA,
+  mémoire nécessaire par machine. `spec_for(tag)` choisit selon `VLLM_PLATFORM`.
+- **Dossier partagé** (`VLLM_SLOT_DIR=/slot`) : Mac = `~/Library/Application Support/Jarvis/slot`
+  monté dans le backend (gardien installé par `make vllm`, ligne marquée `slot` de `vllm/*.conf`) ;
+  NVIDIA = volume `vllm_slot` partagé avec `vllm-chat`, dont le gardien est la commande.
+- **Un seul modèle de chat** : le nouveau remplace l'ancien, seulement arrêté (poids conservés dans
+  le cache Hugging Face : relance sans téléchargement). Les rôles « Rapide » / « Fort » ne bougent
+  pas ; le chat prend le premier modèle servi parmi Rapide, Fort, puis les autres. Dès que le modèle est prêt,
+  sa taille de contexte est lue sur le serveur.
+- **Avancement** : `chat.status.json` (`starting` / `ready` / `error`, dernière ligne utile du
+  journal `chat.log`). En erreur, le gardien réessaie toutes les 30 s ; le bandeau l'affiche.
+- **Mémoire** : la fenêtre de confirmation compare la mémoire demandée (`memory_gb`) à celle de la
+  machine (dernier relevé du monitoring : GPU NVIDIA, ou mémoire du Mac) et prévient, sans bloquer.
 
 ### 12.9 Évolutions prévues
 
@@ -954,13 +1072,13 @@ Onglet **Monitoring** (en haut, à côté d’Administration), réservée aux su
 |---|---|---|---|
 | Processeur, mémoire, swap, disque, réseau, GPU (NVIDIA ou Mac) : mesure en direct | worker (`Monitor.live_tick`) | toutes les 2 s | aucune : `NOTIFY monitoring_live` |
 | Les mêmes (moyenne des mesures en direct), temps de réponse de la base, file de tâches | worker (`Monitor.tick`) | toutes les 10 s | `monitoring_system_samples` |
-| Chaque serveur Ollama actif : joignable, temps de réponse, modèles chargés (taille, part en VRAM via `/api/ps`) | worker | toutes les 10 s | `monitoring_provider_samples` |
-| Chaque réponse générée : statut, tokens, délai avant le 1er mot, durée, vitesse, chargement | API (route du chat) | fin de génération | `monitoring_llm_requests` |
+| Chaque serveur de modèles actif : joignable, temps de réponse, modèles servis (`/v1/models` de chaque instance vLLM) | worker | toutes les 10 s | `monitoring_provider_samples` |
+| Chaque réponse générée : statut, tokens, délai avant le 1er mot, durée, vitesse | API (route du chat) | fin de génération | `monitoring_llm_requests` |
 | Événements | worker, API, seed | au fil de l'eau | `monitoring_events` |
 
 - **Processeur, mémoire, swap, disque** : `psutil` dans le worker. Sous Linux, `/proc/stat` et
   `/proc/meminfo` ne sont pas isolés par conteneur : ce sont les chiffres de la machine. Le disque
-  mesuré est celui des données Docker (modèles, base).
+  mesuré est celui des données Docker (base, documents, poids des modèles en prod NVIDIA).
 - **Réseau** : le réseau d'un conteneur est isolé. Le worker lit donc `/proc/1/net/dev` de la
   machine, via son `/proc` monté en lecture seule (`HOST_PROC_PATH`), en ignorant les interfaces
   internes de Docker.
@@ -979,18 +1097,12 @@ Onglet **Monitoring** (en haut, à côté d’Administration), réservée aux su
   macOS demanderait une autorisation d'accès au dossier. Le worker l'interroge (`HOST_AGENT_URL`) ;
   s'il ne répond pas, il revient aux chiffres de la VM et l'écrit au journal (une fois, puis au
   retour). La température du GPU d'un Mac n'est pas lisible sans droits administrateur.
-- **GPU vu par Ollama** (tout GPU, y compris celui d'un Mac) : section « GPU » du tableau de bord,
-  par serveur ayant fait tourner un modèle sur GPU dans les 7 derniers jours :
-  - *Mémoire GPU utilisée* = somme des `size_vram` des modèles chargés (`/api/ps`), à chaque relevé ;
-  - *Activité du GPU* (estimée) = somme des durées de génération d'un intervalle ÷ durée de
-    l'intervalle (plafonnée à 100 %). Au-delà de 70 % en continu, les demandes attendent leur tour.
-    Ce n'est pas le taux matériel (non exposé par Ollama), mais un bon indicateur de saturation.
 - **Sur Mac sans agent** : la machine mesurée est la VM Docker (`platform.release()` contient
-  `linuxkit`, et l'interface le signale). L'adéquation des modèles s'appuie sur Ollama
-  (`size_vram` / `size`) et reste fiable.
-- Quand le GPU est mesuré directement, l'*activité estimée* n'est plus affichée ni utilisée dans la
-  santé et le verdict.
-- Deux boucles dans le worker, **en parallèle** des téléchargements (`asyncio.gather`), à rythme
+  `linuxkit`, et l'interface le signale) et le GPU du Mac n'est pas suivi. L'adéquation des
+  modèles, jugée sur leur vitesse, reste fiable.
+- Mémoire du GPU : vLLM réserve d'avance la part fixée par instance (poids + cache des
+  conversations) ; une mémoire GPU « pleine » est donc normale.
+- Deux boucles dans le worker, **en parallèle** des tâches de fond (`asyncio.gather`), à rythme
   constant : `live_tick` (2 s) et `tick` (10 s, qui moyenne la charge mesurée en direct :
   processeur, GPU, réseau ; dernière valeur pour la mémoire et le disque).
 
@@ -1022,11 +1134,10 @@ ils suivent les recommandations courantes et évitent les réglages hasardeux).
 | Écriture du swap | 1 Mo/s | 10 Mo/s |
 | Swap occupé, mémoire du GPU | information | — |
 | GPU : utilisation (moyenne 5 min) / température | 90 % / 83 °C | 98 % / 90 °C |
-| Activité du GPU (estimée, vue par Ollama) | 70 % | 90 % |
 | Délai avant le 1er mot | 10 s | 30 s |
 | Vitesse de génération (trop bas) | 10 tok/s | 5 tok/s |
 | Taux d'erreur | 5 % | 20 % |
-| Base de données / Ollama | 100 ms / 200 ms | 500 ms / 1 s |
+| Base de données / serveur de modèles (vLLM) | 100 ms / 200 ms | 500 ms / 1 s |
 
 Pourquoi ces choix :
 
@@ -1052,27 +1163,23 @@ Les seuils servent :
 
 [services/capacity.py](backend/app/services/capacity.py) contient des fonctions pures, testées :
 
-- **`model_fit`**, pour chaque modèle × serveur utilisé sur la période :
-  - part du modèle en mémoire GPU (moyenne de `vram/size` sur les relevés où il est chargé) :
-    < 95 % = *Limite* (une partie déborde sur le processeur), < 50 % = *Trop lourd* ;
-  - vitesse moyenne comparée aux seuils de « Vitesse de génération » ;
-  - serveur sans GPU (aucune VRAM utilisée) : information, jugée sur la vitesse seule.
+- **`model_fit`**, pour chaque modèle × serveur utilisé sur la période : vitesse moyenne comparée
+  aux seuils de « Vitesse de génération » (*Adapté*, *Limite*, *Trop lent*). Avec vLLM, un modèle
+  est toujours entièrement sur le GPU : s'il ne tient pas, son instance ne démarre pas.
 - **`compute_verdict`** : « Faut-il faire évoluer la machine ? ». Il synthétise :
   - mémoire au-dessus du seuil plus de 10 % du temps ;
   - swap utilisé ;
   - processeur saturé plus de 20 % du temps ;
   - disque presque plein ;
-  - mémoire GPU saturée, GPU chaud ;
-  - modèles *Limite* ou *Trop lourd* ;
-  - GPU très sollicité (activité au-dessus du seuil plus de 20 % du temps) ;
-  - réponses lentes à démarrer (avec la part due au chargement du modèle) ;
-  - Ollama Docker utilisé sur Mac (sans GPU).
+  - GPU chaud ;
+  - modèles *Limite* ou *Trop lent* ;
+  - réponses lentes à démarrer.
 
   Chaque constat vient avec une recommandation, plus des notes : limite propre au Mac, et moins
   d'une heure de relevés.
 
 Le **bandeau de santé** décrit l'état *actuel* : services, serveur utilisé, valeurs actuelles des
-ressources. Les mesures calculées sur la période (délai, vitesse, erreurs, activité du GPU)
+ressources. Les mesures calculées sur la période (délai, vitesse, erreurs)
 apparaissent dans ses pastilles, mais ne le font passer au plus qu'en « Attention ».
 
 ### 14.4 Tableau de bord et graphiques

@@ -1,21 +1,25 @@
 # =====================================================================
-#  Jarvis — complément PRODUCTION pour Mac (ex. Mac mini)
+#  Jarvis — complément PRODUCTION pour Mac (Mac Studio 96 Go visé)
 #
-#  Les modèles tournent dans l'application Ollama du Mac, qui utilise le GPU (Metal).
-#  Pas d'Ollama dans Docker : sur Mac, il n'aurait que le processeur.
+#  Les modèles tournent dans vllm-metal, directement sur le Mac (GPU Metal) : Docker n'a pas
+#  accès au GPU du Mac. Lancer les instances avant : make vllm VLLM_CONF=vllm/mac-96go.conf
+#  (Fort : Gemma 4 31B sur 8101, Rapide : Qwen 3.5 9B sur 8102, vectorisation sur 8103).
 #
 #  Utilisé automatiquement par « make prod » sur un Mac, qui installe aussi l'agent de mesure
 #  du Mac (scripts/host_agent.py) pour le monitoring.
 # =====================================================================
 x-mac-env: &mac-env
-  OLLAMA_BASE_URL: "" # pas de serveur « Ollama Docker »
-  OLLAMA_HOST_URL: http://host.docker.internal:11434 # serveur « Ollama Mac (GPU) »
-  # Modèles adaptés à un Mac de 16 à 32 Go ; « large » pour un Mac de 48 Go et plus
-  CATALOG_PROFILE: ${CATALOG_PROFILE:-standard}
+  VLLM_URLS: ${VLLM_URLS:-http://host.docker.internal:8101,http://host.docker.internal:8102,http://host.docker.internal:8103}
 
 services:
   backend:
-    environment: *mac-env
+    environment:
+      <<: *mac-env
+      # Lancer un autre modèle de chat depuis Administration › Modèles (gardien installé par make vllm)
+      VLLM_SLOT_DIR: /slot
+      VLLM_PLATFORM: mac
+    volumes:
+      - ${HOME}/Library/Application Support/Jarvis/slot:/slot
     extra_hosts:
       - "host.docker.internal:host-gateway"
 

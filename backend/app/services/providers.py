@@ -1,20 +1,16 @@
-"""Serveurs LLM : état, modèles manquants et bascule du serveur principal."""
+"""Serveurs LLM (vLLM) : état, modèles servis ou manquants, bascule du serveur principal."""
 
 from collections.abc import Sequence
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from urllib.parse import urlparse
-
-from app.core.config import get_settings
 from app.llm.provider import LoadedModel, ProviderError, ProviderHealth
 from app.llm.registry import get_llm_provider
 from app.models.conversation import Conversation
-from app.models.job import Job
-from app.models.llm import LLMModel, Provider, ProviderConfigKey
+from app.models.llm import LLMModel, ModelCategory, Provider
 from app.schemas.llm import MissingModelOut, ProviderOut, ServerModelOut
-from app.services.jobs import enqueue_pull
+from app.services.catalog import load_catalog
 
 _DEFAULT_FIELDS = ("is_default_strong", "is_default_fast", "is_default_embedding")
 
@@ -31,28 +27,12 @@ async def enabled_models_by_provider(db: AsyncSession) -> dict[int, list[LLMMode
     return grouped
 
 
-def storage_location(provider: Provider) -> str:
-    """Où un serveur range ses modèles. Chaque serveur a les siens : rien n'est partagé."""
-    if provider.config_key == ProviderConfigKey.DOCKER:
-        if get_settings().is_dev:
-            return (
-                "Dans Docker (volume « ollama_models » du projet) : conservés par « docker compose down », "
-                "effacés par « docker compose down -v »."
-            )
-        return "Dans le volume Docker « ollama_models » du serveur."
-    if provider.config_key == ProviderConfigKey.HOST:
-        return "Sur le Mac, dans le dossier ~/.ollama/models (indépendant de Docker et de Jarvis)."
-    host = urlparse(provider.base_url).hostname or provider.base_url
-    return f"Sur la machine {host}, dans son propre dossier Ollama."
-
-
 async def provider_status(provider: Provider, enabled_models: Sequence[LLMModel]) -> ProviderOut:
-    """État d'un serveur (en ligne, version, modèles installés / manquants).
+    """État d'un serveur (en ligne, version, modèles servis / manquants).
 
     N'utilise pas la session BDD : peut être appelé en parallèle pour plusieurs serveurs.
     """
     out = ProviderOut.model_validate(provider)
-    out.storage = storage_location(provider)
     client = get_llm_provider(provider)
     health = await client.health()
     out.online, out.version, out.error = health.online, health.version, health.error
@@ -64,28 +44,13 @@ async def provider_status(provider: Provider, enabled_models: Sequence[LLMModel]
         return out
     installed = {m.tag for m in models}
     out.installed_count = len(installed)
-    out.installed_models = [
-        ServerModelOut(tag=m.tag, size_bytes=m.size_bytes) for m in sorted(models, key=lambda m: m.tag)
-    ]
-    out.installed_bytes = sum(m.size_bytes for m in models)
+    out.installed_models = [ServerModelOut(tag=tag) for tag in sorted(installed)]
     out.missing_models = [
         MissingModelOut(id=m.id, tag=m.tag, display_name=m.display_name)
         for m in enabled_models
         if m.tag not in installed
     ]
     return out
-
-
-async def enqueue_missing_models(db: AsyncSession, provider: Provider) -> list[Job] | None:
-    """Programme le téléchargement des modèles activés absents de ce serveur (sans doublon).
-
-    Retourne None si le serveur est injoignable. L'appelant fait le commit.
-    """
-    models = (await enabled_models_by_provider(db)).get(provider.id, [])
-    status = await provider_status(provider, models)
-    if status.missing_models is None:
-        return None
-    return [await enqueue_pull(db, provider.id, m.tag, m.id) for m in status.missing_models]
 
 
 async def activate_provider(db: AsyncSession, target: Provider) -> int:
@@ -135,6 +100,91 @@ async def activate_provider(db: AsyncSession, target: Provider) -> int:
     target.is_active = True
     await db.commit()
     return moved
+
+
+async def sync_vllm_models(db: AsyncSession, provider: Provider) -> list[LLMModel]:
+    """vLLM : les modèles sont ceux que servent les instances. Déclare ceux qui manquent, avec
+    nom, capacités et réglages du catalogue (app/catalog.yaml), et leur donne les rôles par défaut
+    encore libres ; déclare aussi les modèles de chat du catalogue non servis ici (prévus pour une
+    autre machine), qui peuvent prendre le rôle « Fort » (le modèle par défaut, « Rapide », doit
+    tourner ici). Ne touche pas aux modèles déjà déclarés (réglages faits dans
+    l'interface).
+    Retourne les modèles créés ; l'appelant fait le commit."""
+    client = get_llm_provider(provider)
+    try:
+        served = [m.tag for m in await client.list_installed()]
+    except ProviderError:
+        return []
+    known = {
+        m.tag
+        for m in (await db.scalars(select(LLMModel).where(LLMModel.provider_id == provider.id))).all()
+    }
+    catalog = load_catalog()
+    order = {entry.tag: n for n, entry in enumerate(catalog)}
+    entries = {entry.tag: entry for entry in catalog}
+    # Rôles déjà tenus par un modèle activé de ce serveur : on ne les reprend pas
+    taken = {
+        field
+        for field in _DEFAULT_FIELDS
+        for m in (
+            await db.scalars(
+                select(LLMModel).where(LLMModel.provider_id == provider.id, LLMModel.is_enabled.is_(True))
+            )
+        ).all()
+        if getattr(m, field)
+    }
+    created: list[LLMModel] = []
+    for tag in sorted((t for t in served if t not in known), key=lambda t: order.get(t, len(order))):
+        entry = entries.get(tag)
+        info = await client.show(tag)
+        embedding = entry.category == ModelCategory.EMBEDDING if entry else "embed" in tag.lower()
+        params = entry.params.model_dump(exclude_none=True) if entry else {}
+        if not embedding and info.context_length:
+            params["num_ctx"] = info.context_length  # fixé au lancement de l'instance
+        model = LLMModel(
+            provider_id=provider.id,
+            tag=tag,
+            display_name=entry.display_name if entry else tag,
+            description=entry.description if entry else f"Servi par vLLM ({info.family or tag}).",
+            category=ModelCategory.EMBEDDING if embedding else (entry.category if entry else ModelCategory.CHAT),
+            capabilities=(entry.capabilities if entry else []) or (["embedding"] if embedding else ["completion"]),
+            context_length=info.context_length,
+            params=params,
+            is_enabled=True,
+        )
+        for role in entry.defaults if entry else []:
+            field = f"is_default_{role}"
+            if field not in taken:
+                # Un seul modèle par rôle : on le retire aux autres
+                await db.execute(update(LLMModel).values({field: False}))
+                setattr(model, field, True)
+                taken.add(field)
+                break
+        db.add(model)
+        created.append(model)
+    # Modèles prévus pour la machine de production mais pas servis ici (ex. : Gemma 4 31B sur le
+    # Mac de développement) : déclarés quand même, pour les voir et les lancer ; grisés dans le chat.
+    # Seul rôle possible : « Fort » (Gemma 4 31B l'est sur toutes les machines).
+    for entry in catalog:
+        if entry.tag in known or entry.tag in served or entry.category != ModelCategory.CHAT:
+            continue
+        model = LLMModel(
+            provider_id=provider.id,
+            tag=entry.tag,
+            display_name=entry.display_name,
+            description=entry.description,
+            category=entry.category,
+            capabilities=entry.capabilities or ["completion"],
+            params=entry.params.model_dump(exclude_none=True),
+            is_enabled=True,
+        )
+        if "strong" in entry.defaults and "is_default_strong" not in taken:
+            await db.execute(update(LLMModel).values(is_default_strong=False))
+            model.is_default_strong = True
+            taken.add("is_default_strong")
+        db.add(model)
+        created.append(model)
+    return created
 
 
 async def probe(provider: Provider) -> tuple[ProviderHealth, list[LoadedModel]]:

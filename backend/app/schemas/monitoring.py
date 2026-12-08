@@ -42,8 +42,6 @@ class MetricOut(BaseModel):
 
 class LoadedModelOut(BaseModel):
     tag: str
-    size_bytes: int
-    vram_bytes: int
 
 
 class ProviderCardOut(BaseModel):
@@ -61,15 +59,6 @@ class ProviderCardOut(BaseModel):
     latency_series: list[float | None]
 
 
-class GpuServerOut(BaseModel):
-    """GPU d'un serveur Ollama, vu par Ollama : activité estimée et mémoire occupée."""
-
-    provider_id: int
-    provider_name: str
-    is_primary: bool
-    metrics: list[MetricOut]  # gpu_activity, gpu_vram
-
-
 class ModelFitOut(BaseModel):
     """« Ce modèle est-il adapté à la machine ? »"""
 
@@ -77,8 +66,6 @@ class ModelFitOut(BaseModel):
     provider_name: str
     tag: str
     display_name: str | None
-    size_bytes: int | None  # mémoire occupée une fois chargé
-    gpu_share: float | None  # part du modèle en mémoire GPU (0 à 1)
     requests: int
     errors: int
     avg_tokens_per_second: float | None
@@ -138,8 +125,7 @@ class DashboardOut(BaseModel):
     health: HealthOut
     metrics: list[MetricOut]
     providers: list[ProviderCardOut]
-    provider_latency: ThresholdOut  # seuils du temps de réponse des serveurs Ollama
-    gpu_servers: list[GpuServerOut]  # serveurs Ollama dont les modèles tournent sur un GPU
+    provider_latency: ThresholdOut  # seuils du temps de réponse des serveurs de modèles
     models: list[ModelFitOut]
     verdict: VerdictOut
 

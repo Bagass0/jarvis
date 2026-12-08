@@ -84,13 +84,12 @@ def test_swap_and_memory_thresholds() -> None:
 
 
 def test_model_fit_verdicts() -> None:
-    assert model_fit(None, None, None, SPEED)[1] == "Pas encore utilisé"
-    assert model_fit(1.0, True, 22.0, SPEED)[:2] == ("ok", "Adapté")
-    assert model_fit(0.7, True, 12.0, SPEED)[:2] == ("warning", "Limite")  # déborde un peu
-    assert model_fit(0.3, True, 4.0, SPEED)[:2] == ("critical", "Trop lourd")
-    status, label, reasons = model_fit(0.0, False, 3.0, SPEED)  # serveur sans GPU
+    assert model_fit(None, SPEED)[1] == "Pas encore utilisé"
+    assert model_fit(22.0, SPEED)[:2] == ("ok", "Adapté")
+    assert model_fit(8.0, SPEED)[:2] == ("warning", "Limite")
+    status, label, reasons = model_fit(3.0, SPEED)
     assert (status, label) == ("critical", "Trop lent")
-    assert "pas de GPU" in reasons[0]
+    assert reasons == ["3,0 tok/s en moyenne : trop lent pour un usage confortable."]
 
 
 def _metric(key: str, **values: object) -> MetricOut:
@@ -107,28 +106,25 @@ def _metric(key: str, **values: object) -> MetricOut:
 
 def test_verdict_ok_then_memory_pressure() -> None:
     healthy = {"memory": _metric("memory", within_pct=99.0, extreme=70.0)}
-    verdict = compute_verdict(healthy, [], False, False, 24)
+    verdict = compute_verdict(healthy, [], False, 24)
     assert verdict.status == "ok" and not verdict.findings
 
     saturated = {"memory": _metric("memory", within_pct=60.0, extreme=97.0)}
-    verdict = compute_verdict(saturated, [], False, True, 0.5)
+    verdict = compute_verdict(saturated, [], True, 0.5)
     assert verdict.status == "critical"
     assert verdict.findings[0].title == "Mémoire souvent saturée"
     assert len(verdict.notes) == 2  # Mac + peu de données
 
 
-def test_verdict_flags_heavy_model_and_cpu_docker() -> None:
-    heavy = ModelFitOut(
-        provider_id=1, provider_name="Ollama Mac (GPU)", tag="gemma4:12b", display_name="Gemma 4 12B",
-        size_bytes=8_000_000_000, gpu_share=0.6, requests=3, errors=0, avg_tokens_per_second=6.0,
-        avg_ttft_ms=2000, status="warning", verdict="Limite",
-        reasons=["40 % du modèle déborde sur le processeur, ce qui le ralentit."],
+def test_verdict_flags_slow_model() -> None:
+    slow = ModelFitOut(
+        provider_id=1, provider_name="vLLM", tag="gemma-4-31b", display_name="Gemma 4 31B",
+        requests=3, errors=0, avg_tokens_per_second=8.0, avg_ttft_ms=2000, status="warning",
+        verdict="Limite", reasons=["8,0 tok/s en moyenne : un peu lent."],
     )
-    verdict = compute_verdict({}, [heavy], True, True, 5)
+    verdict = compute_verdict({}, [slow], True, 5)
     assert verdict.status == "warning"
-    titles = [f.title for f in verdict.findings]
-    assert any("Gemma 4 12B" in t for t in titles)
-    assert any("sans GPU" in t for t in titles)
+    assert [f.title for f in verdict.findings] == ["Gemma 4 31B : limite pour « vLLM »"]
 
 
 def test_worst() -> None:
@@ -158,12 +154,8 @@ def test_bucket_start_aligns_like_date_bin() -> None:
     assert bucket_start(moment, timedelta(hours=12)) == datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
 
 
-def test_verdict_explains_slow_start_and_busy_gpu() -> None:
+def test_verdict_explains_slow_start() -> None:
     slow = {"ttft": _metric("ttft", value=17000.0, status="critical")}
-    busy_gpu = _metric("gpu_activity", within_pct=60.0, extreme=100.0, status="warning")
-    verdict = compute_verdict(slow, [], False, True, 24, [("Ollama Mac (GPU)", busy_gpu)], avg_load_ms=8000)
-    titles = [f.title for f in verdict.findings]
-    assert "Les réponses mettent du temps à démarrer" in titles
-    assert any("GPU très sollicité" in t for t in titles)
-    slow_finding = next(f for f in verdict.findings if f.title.startswith("Les réponses"))
-    assert "8 s de chargement" in slow_finding.detail
+    verdict = compute_verdict(slow, [], True, 24)
+    finding = next(f for f in verdict.findings if f.title == "Les réponses mettent du temps à démarrer")
+    assert finding.detail.startswith("17 s en moyenne")

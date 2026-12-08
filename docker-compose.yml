@@ -3,12 +3,12 @@
 #
 #      docker compose up -d        (ou : make dev)
 #
-#  Lance : PostgreSQL/pgvector, Ollama, SearXNG (recherche Internet), backend FastAPI,
-#          worker (téléchargements) et frontend Vite, avec rechargement automatique du code.
+#  Lance : PostgreSQL/pgvector, SearXNG (recherche Internet), backend FastAPI, worker
+#          (tâches de fond) et frontend Vite, avec rechargement automatique du code.
 #  Puis ouvrir http://localhost:5173  (port réglable : FRONTEND_PORT)
 #
-#  Le serveur Ollama utilisé (conteneur Docker ou application Ollama du Mac, avec GPU) et le
-#  téléchargement des modèles se gèrent dans l'interface : Administration › Serveurs.
+#  Les modèles tournent dans vLLM, hors de Docker sur le Mac (vllm-metal, GPU) :
+#      make vllm      (instances décrites dans vllm/mac-16go.conf)
 #
 #  Aucun fichier .env n'est obligatoire : des valeurs de dev sont fournies par défaut.
 #  Pour les personnaliser : cp .env.example .env
@@ -24,20 +24,22 @@ x-postgres-env: &postgres-env
 x-app-env: &app-env
   <<: *postgres-env
   JARVIS_ENV: dev
-  CATALOG_PROFILE: standard
   POSTGRES_HOST: db
   JWT_SECRET: ${JWT_SECRET:-dev-only-secret-ne-pas-utiliser-en-production-0123456789}
   SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-admin@jarvis.local}
   SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-jarvis-admin}
-  # Les deux serveurs proposés dans Administration › Serveurs :
-  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434} # « Ollama Docker »
-  OLLAMA_HOST_URL: ${OLLAMA_HOST_URL:-http://host.docker.internal:11434} # « Ollama Mac (GPU) »
   CORS_ORIGINS: http://localhost:${FRONTEND_PORT:-5173}
   # Monitoring (Administration › Monitoring)
   MONITORING_INTERVAL_SECONDS: ${MONITORING_INTERVAL_SECONDS:-10}
   MONITORING_RETENTION_DAYS: ${MONITORING_RETENTION_DAYS:-90}
   # Agent de mesure du Mac (make host-agent, lancé par make dev) : vrai GPU et mémoire du Mac
   HOST_AGENT_URL: ${HOST_AGENT_URL:-http://host.docker.internal:9101}
+  # Modèles : instances vllm-metal du Mac (make vllm, voir vllm/mac-16go.conf), une par modèle.
+  VLLM_URLS: ${VLLM_URLS-http://host.docker.internal:8101,http://host.docker.internal:8102}
+  # Lancer un autre modèle de chat depuis Administration › Modèles : dossier partagé avec le gardien
+  # de l'instance de chat du Mac (scripts/vllm_slot.py, installé par make vllm)
+  VLLM_SLOT_DIR: /slot
+  VLLM_PLATFORM: mac
   # Recherche sur Internet (bouton « Internet » du chat). Vide = désactivée.
   SEARXNG_URL: ${SEARXNG_URL-http://searxng:8080}
   # Export des réponses en PDF / Word : nom de l'agence et couleur en en-tête
@@ -58,21 +60,6 @@ services:
       timeout: 3s
       retries: 10
 
-  # Serveur « Ollama Docker ». Inactif tant qu'aucun modèle n'y est chargé (peu de mémoire).
-  # Sur Mac il n'a pas accès au GPU : préférer « Ollama Mac (GPU) » dans l'interface.
-  ollama:
-    image: ollama/ollama:latest
-    environment:
-      OLLAMA_KEEP_ALIVE: 10m
-      OLLAMA_MAX_LOADED_MODELS: 1 # un seul gros modèle en mémoire à la fois
-    volumes:
-      - ollama_models:/root/.ollama # modèles conservés entre les redémarrages
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-
   # Moteur de recherche du bouton « Internet » du chat (joignable par le backend uniquement)
   searxng:
     image: searxng/searxng:latest
@@ -92,8 +79,10 @@ services:
     volumes:
       - ./backend:/app # code monté : rechargement automatique à chaque sauvegarde
       - documents_data:/data/documents # fichiers de la base de connaissances et pièces jointes
+      # Gardien de l'instance de chat du Mac (make vllm) : modèle demandé et avancement
+      - ${HOME}/Library/Application Support/Jarvis/slot:/slot
     extra_hosts:
-      - "host.docker.internal:host-gateway" # = le Mac, pour joindre « Ollama Mac (GPU) »
+      - "host.docker.internal:host-gateway" # = le Mac, pour joindre les instances vLLM
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 5s
@@ -102,14 +91,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      ollama:
-        condition: service_started
-        required: false
       searxng:
         condition: service_started
 
-  # Exécute les tâches de fond (téléchargements de modèles) : elles continuent même si la
-  # page est fermée. Après une modification de son code : docker compose restart worker
+  # Exécute les tâches de fond (indexation, synchronisation, monitoring, réponses) : elles
+  # continuent même si la page est fermée. Après une modification de son code : docker compose restart worker
   worker:
     build:
       context: ./backend
@@ -148,5 +134,4 @@ services:
 
 volumes:
   db_data:
-  ollama_models:
   documents_data: # documents envoyés dans Jarvis (base de connaissances, pièces jointes)

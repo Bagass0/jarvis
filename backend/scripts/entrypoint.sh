@@ -5,7 +5,7 @@ set -e
 echo "→ Migrations de la base de données"
 alembic upgrade head
 
-echo "→ Initialisation (superAdmin, serveur Ollama, catalogue de modèles)"
+echo "→ Initialisation (superAdmin, serveur vLLM et ses modèles)"
 python -m app.seed
 
 # Arrêt / rechargement : les flux ouverts (monitoring en direct, réponse en cours) sont coupés

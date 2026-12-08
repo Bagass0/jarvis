@@ -4,7 +4,7 @@ La boucle `Monitor.run()` tourne dans le service `worker`, en parallèle des tâ
 - toutes les MONITORING_LIVE_SECONDS (2 s), une mesure « en direct » de la machine, diffusée aux
   pages ouvertes par Postgres (NOTIFY monitoring_live → flux SSE de l'API) ;
 - toutes les MONITORING_INTERVAL_SECONDS (10 s), un relevé enregistré pour l'historique : moyenne
-  des mesures en direct de l'intervalle, serveurs Ollama, seuils et alertes.
+  des mesures en direct de l'intervalle, serveurs de modèles, seuils et alertes.
 """
 
 import asyncio
@@ -497,8 +497,6 @@ class Monitor:
                         online=health.online,
                         latency_ms=health.latency_ms,
                         loaded_models=[asdict(m) for m in loaded],
-                        ram_bytes=sum(m.size_bytes for m in loaded),
-                        vram_bytes=sum(m.vram_bytes for m in loaded),
                     )
                 )
                 change = provider_transition(self.online.get(provider.id), health.online)

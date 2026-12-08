@@ -1,29 +1,110 @@
 # =====================================================================
-#  Jarvis — complément PRODUCTION pour serveur Linux avec GPU NVIDIA
+#  Jarvis — complément PRODUCTION pour serveur Linux avec GPU NVIDIA (48 Go visés)
 #
 #  Prérequis : pilote NVIDIA + NVIDIA Container Toolkit
 #    https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
 #  Vérifier : docker run --rm --gpus all ubuntu nvidia-smi
 #
 #  Utilisé automatiquement par « make prod » quand nvidia-smi est présent.
+#
+#  Les modèles tournent dans vLLM :
+#  - « Rapide » (modèle par défaut du chat) : Qwen 3.5 9B en FP8 (10 Go), réponses immédiates ;
+#  - « Fort » (à choisir dans la liste) : Gemma 4 31B, version 4 bits officielle de Google (23 Go,
+#    qualité proche de l'original) ; bouton « Réflexion » disponible sur les deux ;
+#  - vectorisation : Qwen3 Embedding 0.6B, comme sur le Mac de développement (sinon, toute la base
+#    de connaissances serait à réindexer).
+#  Premier démarrage : les poids se téléchargent (~35 Go), compter plusieurs minutes.
+#  Mémoire du GPU (poids + conversations en cours) : 60 % pour « Fort », 26 % pour « Rapide »,
+#  6 % pour la vectorisation.
 # =====================================================================
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia # le GPU de l'hôte est prêté au conteneur
+            count: all
+            capabilities: [gpu]
+
+x-vllm: &vllm
+  image: vllm/vllm-openai:v0.34.0 # même version que vllm-metal sur le Mac
+  restart: unless-stopped
+  ipc: host
+  environment:
+    HF_TOKEN: ${HF_TOKEN:-} # facultatif (modèles publics)
+  volumes:
+    - hf_cache:/root/.cache/huggingface # poids conservés entre les redémarrages
+    - ./vllm/templates:/templates:ro
+  healthcheck:
+    test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+    interval: 30s
+    timeout: 5s
+    retries: 5
+    start_period: 30m # premier démarrage : téléchargement des poids
+  <<: *gpu
+
+x-nvidia-env: &nvidia-env
+  VLLM_URLS: http://vllm-fast:8000,http://vllm-chat:8000,http://vllm-embed:8000
+
 services:
-  ollama:
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia # le GPU de l'hôte est prêté au conteneur
-              count: all
-              capabilities: [gpu]
+  # « Rapide » : le modèle par défaut du chat, toujours servi
+  vllm-fast:
+    <<: *vllm
+    command:
+      - --model=RedHatAI/Qwen3.5-9B-FP8-dynamic
+      - --served-model-name=qwen3.5-9b
+      - --max-model-len=32768
+      - --gpu-memory-utilization=0.26
+      - --enable-auto-tool-choice
+      - --tool-call-parser=qwen3_coder
+      - --reasoning-parser=qwen3
+
+  # « Fort », confié au gardien (scripts/vllm_slot.py) : Gemma 4 31B par défaut ; le superAdmin
+  # peut y lancer un autre modèle du catalogue (Administration › Modèles), qui remplace celui-ci
+  # (arrêté, ses poids restent dans le volume hf_cache)
+  vllm-chat:
+    <<: *vllm
+    entrypoint: ["python3", "/jarvis-scripts/vllm_slot.py"]
+    command:
+      - --dir=/slot
+      - --port=8000
+      - --memory=0.60
+      - --context=32768
+      - --vllm=vllm
+      - --templates=/templates
+      - --weights=google/gemma-4-31B-it-qat-w4a16-ct
+      - --names=gemma-4-31b
+      - --
+      - --enable-auto-tool-choice
+      - --tool-call-parser=gemma4
+      - --reasoning-parser=gemma4
+      - --chat-template=/templates/tool_chat_template_gemma4.jinja
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+      - ./vllm/templates:/templates:ro
+      - ./scripts:/jarvis-scripts:ro
+      - vllm_slot:/slot
+
+  vllm-embed:
+    <<: *vllm
+    command:
+      - --model=Qwen/Qwen3-Embedding-0.6B
+      - --served-model-name=qwen3-embedding-0.6b
+      - --runner=pooling
+      - --max-model-len=2048
+      - --gpu-memory-utilization=0.06
 
   backend:
     environment:
-      OLLAMA_DOCKER_GPU: "true"
+      <<: *nvidia-env
+      # Lancer un autre modèle de chat depuis Administration › Modèles (gardien de vllm-chat)
+      VLLM_SLOT_DIR: /slot
+      VLLM_PLATFORM: nvidia
+    volumes:
+      - vllm_slot:/slot
 
   worker:
-    environment:
-      OLLAMA_DOCKER_GPU: "true"
+    environment: *nvidia-env
     deploy:
       resources:
         reservations:
@@ -31,3 +112,7 @@ services:
             - driver: nvidia # monitoring : utilisation, mémoire et température du GPU
               count: all
               capabilities: [gpu, utility]
+
+volumes:
+  hf_cache:
+  vllm_slot: # modèle de chat demandé par Jarvis et avancement du lancement

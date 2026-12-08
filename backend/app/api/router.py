@@ -1,7 +1,6 @@
 from fastapi import APIRouter
 
 from app.api.routes import (
-    admin_downloads,
     admin_models,
     admin_monitoring,
     admin_providers,
@@ -24,6 +23,5 @@ api_router.include_router(library.router)
 api_router.include_router(library.files_router)
 api_router.include_router(admin_models.router)
 api_router.include_router(admin_providers.router)
-api_router.include_router(admin_downloads.router)
 api_router.include_router(admin_monitoring.router)
 api_router.include_router(admin_users.router)

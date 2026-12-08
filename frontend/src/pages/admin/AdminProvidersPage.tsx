@@ -28,12 +28,10 @@ import { useState, type FormEvent } from 'react';
 
 import { createProvider, deleteProvider, fetchProviders, updateProvider } from '../../api/endpoints';
 import type { Provider } from '../../api/types';
-import { useDownloads } from '../../api/useDownloads';
 import PageHeader from '../../components/admin/PageHeader';
 import PrimaryServerCard from '../../components/admin/PrimaryServerCard';
 import ConfirmDialog from '../../components/common/ConfirmDialog';
 import { errorMessage, useNotify } from '../../stores/notify';
-import { formatBytes } from '../../utils/format';
 
 function ProviderDialog({
   open,
@@ -75,7 +73,7 @@ function ProviderDialog({
   return (
     <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
       <form onSubmit={handleSubmit}>
-        <DialogTitle>{provider ? 'Modifier le serveur' : 'Ajouter un serveur Ollama'}</DialogTitle>
+        <DialogTitle>{provider ? 'Modifier le serveur' : 'Ajouter un serveur vLLM'}</DialogTitle>
         <DialogContent>
           <Stack spacing={2.5} sx={{ pt: 1 }}>
             <TextField
@@ -90,12 +88,12 @@ function ProviderDialog({
               required
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="http://192.168.1.50:11434"
+              placeholder="http://192.168.1.50:8000"
               disabled={!!provider?.config_key}
               helperText={
                 provider?.config_key
                   ? 'Définie par la configuration (.env) : non modifiable ici.'
-                  : 'Adresse vue depuis le backend (ex : un autre PC du réseau avec Ollama).'
+                  : 'Adresse vue depuis le backend (ex : une machine du réseau avec vLLM). Plusieurs instances : adresses séparées par des virgules.'
               }
             />
           </Stack>
@@ -118,7 +116,6 @@ export default function AdminProvidersPage() {
     queryKey: ['admin', 'providers'],
     queryFn: fetchProviders,
   });
-  const downloads = useDownloads();
   const [dialog, setDialog] = useState<{ open: boolean; provider: Provider | null; key: number }>({
     open: false,
     provider: null,
@@ -153,7 +150,7 @@ export default function AdminProvidersPage() {
     <>
       <PageHeader
         title="Serveurs"
-        description="Les machines qui font tourner les modèles : choisis celle qu'utilise Jarvis, et télécharge-y les modèles."
+        description="Les machines qui font tourner les modèles (vLLM) : choisis celle qu'utilise Jarvis."
       />
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
@@ -162,7 +159,6 @@ export default function AdminProvidersPage() {
       )}
       <PrimaryServerCard
         providers={data}
-        downloads={downloads.data ?? []}
         refreshing={isFetching}
         onRefresh={() => refetch()}
       />
@@ -176,7 +172,7 @@ export default function AdminProvidersPage() {
             Tous les serveurs
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Ajoute un autre PC avec Ollama (ex : une machine avec une bonne carte graphique).
+            Ajoute une autre machine avec vLLM (ex : un serveur avec une bonne carte graphique).
           </Typography>
         </Box>
         <Button variant="outlined" startIcon={<AddRoundedIcon />} onClick={() => open(null)}>
@@ -190,7 +186,7 @@ export default function AdminProvidersPage() {
               <TableCell>Nom</TableCell>
               <TableCell>Adresse</TableCell>
               <TableCell>État</TableCell>
-              <TableCell>Modèles installés</TableCell>
+              <TableCell>Modèles servis</TableCell>
               <TableCell align="center">Actif</TableCell>
               <TableCell align="right">Actions</TableCell>
             </TableRow>
@@ -235,9 +231,7 @@ export default function AdminProvidersPage() {
                   )}
                 </TableCell>
                 <TableCell>
-                  {provider.installed_count == null
-                    ? '—'
-                    : `${provider.installed_count} · ${formatBytes(provider.installed_bytes)}`}
+                  {provider.installed_count ?? '—'}
                 </TableCell>
                 <TableCell align="center">
                   <Switch

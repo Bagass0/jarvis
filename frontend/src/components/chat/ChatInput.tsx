@@ -1,4 +1,5 @@
 import AttachFileRoundedIcon from '@mui/icons-material/AttachFileRounded';
+import LightbulbRoundedIcon from '@mui/icons-material/LightbulbRounded';
 import PublicRoundedIcon from '@mui/icons-material/PublicRounded';
 import SendRoundedIcon from '@mui/icons-material/SendRounded';
 import StopRoundedIcon from '@mui/icons-material/StopRounded';
@@ -34,6 +35,9 @@ interface Props {
   onWebModeChange: (value: WebMode) => void;
   webAvailable: boolean; // recherche sur Internet configurée côté serveur
   webAutoAvailable: boolean; // le modèle choisi sait décider seul de chercher
+  thinking: boolean; // bouton « Réflexion » activé
+  onThinkingChange: (value: boolean) => void;
+  thinkingAvailable: boolean; // le modèle choisi sait raisonner
 }
 
 const WEB_MODES: { value: WebMode; label: string; detail: string }[] = [
@@ -186,12 +190,31 @@ export default function ChatInput(props: Props) {
         }}
       >
         <Stack direction="row" sx={{ gap: 0.75, flexWrap: 'wrap' }}>
+          {props.thinkingAvailable && (
+            <Tooltip
+              title={
+                props.thinking
+                  ? 'Jarvis réfléchit avant de répondre : plus lent, plus juste pour les calculs, comparaisons et plans.'
+                  : 'Activer la réflexion : Jarvis raisonne avant de répondre (plus lent, plus juste).'
+              }
+            >
+              <Chip
+                size="small"
+                icon={<LightbulbRoundedIcon />}
+                label="Réflexion"
+                color={props.thinking ? 'primary' : 'default'}
+                variant={props.thinking ? 'filled' : 'outlined'}
+                onClick={() => props.onThinkingChange(!props.thinking)}
+                aria-pressed={props.thinking}
+              />
+            </Tooltip>
+          )}
           {props.webAvailable && (
             <>
               <Tooltip
                 title={
                   autoUnavailable
-                    ? 'Ce modèle ne sait pas décider seul de chercher : choisis « Fort » ou un modèle plus gros, ou « Toujours ».'
+                    ? 'Ce modèle ne sait pas décider seul de chercher : choisis un modèle plus gros (ex. : « Fort »), ou « Toujours ».'
                     : WEB_MODES.find((m) => m.value === props.webMode)?.detail
                 }
               >

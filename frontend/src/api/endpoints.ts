@@ -5,8 +5,8 @@ import type {
   Conversation,
   ConversationDetail,
   DefaultKind,
-  Download,
   InstalledModel,
+  LaunchStatus,
   ModelCreatePayload,
   ModelsResponse,
   ModelUpdatePayload,
@@ -26,37 +26,36 @@ export const fetchMe = () => api<User>('/auth/me');
 
 // ---------------------------------------------------------------- chat
 export const fetchModels = () => api<ModelsResponse>('/models');
-/** Charge le modèle en mémoire dès qu'il est choisi : le premier message part sans attendre. */
-export const loadModel = (id: number) => api<void>(`/models/${id}/load`, { method: 'POST' });
-export const fetchConversations = () => api<Conversation[]>('/conversations');
+/** Conversations, la plus récente d'abord ; `q` : titre ou messages contenant ce texte. */
+export const fetchConversations = (q?: string) =>
+  api<Conversation[]>(q ? `/conversations?q=${encodeURIComponent(q)}` : '/conversations');
 export const fetchConversation = (id: number) => api<ConversationDetail>(`/conversations/${id}`);
 export const createConversation = (payload: { title?: string; model_id?: number | null }) =>
   api<Conversation>('/conversations', { json: payload });
-export const updateConversation = (id: number, payload: { title?: string; model_id?: number }) =>
+export const updateConversation = (id: number, payload: { title?: string; model_id?: number; pinned?: boolean }) =>
   api<Conversation>(`/conversations/${id}`, { method: 'PATCH', json: payload });
 export const deleteConversation = (id: number) =>
   api<void>(`/conversations/${id}`, { method: 'DELETE' });
+/** Nouvelle conversation reprenant celle-ci jusqu'à un message (et sa réponse). */
+export const forkConversation = (id: number, messageId: number) =>
+  api<Conversation>(`/conversations/${id}/fork`, { method: 'POST', json: { message_id: messageId } });
+/** « Stop » : la réponse en cours s'arrête côté serveur (sa partie déjà écrite est gardée). */
+export const stopAnswer = (id: number) => api<void>(`/conversations/${id}/stop`, { method: 'POST' });
 
 // ---------------------------------------------------------------- admin : modèles
 export const fetchAdminModels = () => api<AdminModel[]>('/admin/models');
+export const fetchLaunchStatus = () => api<LaunchStatus>('/admin/models/launch');
+export const launchModel = (id: number) => api<LaunchStatus>(`/admin/models/${id}/launch`, { method: 'POST' });
 export const createAdminModel = (payload: ModelCreatePayload) =>
   api<AdminModel>('/admin/models', { json: payload });
 export const updateAdminModel = (id: number, payload: ModelUpdatePayload) =>
   api<AdminModel>(`/admin/models/${id}`, { method: 'PATCH', json: payload });
-export const deleteAdminModel = (id: number, deleteFromServer: boolean) =>
-  api<void>(`/admin/models/${id}?delete_from_server=${deleteFromServer}`, { method: 'DELETE' });
+export const deleteAdminModel = (id: number) =>
+  api<void>(`/admin/models/${id}`, { method: 'DELETE' });
 export const setDefaultModel = (id: number, kind: DefaultKind) =>
   api<AdminModel>(`/admin/models/${id}/default`, { json: { kind } });
 export const refreshAdminModel = (id: number) =>
   api<AdminModel>(`/admin/models/${id}/refresh`, { method: 'POST' });
-export const pullAdminModel = (id: number) =>
-  api<Download>(`/admin/models/${id}/pull`, { method: 'POST' });
-
-// ---------------------------------------------------------------- admin : téléchargements
-export const fetchDownloads = () => api<Download[]>('/admin/downloads');
-export const cancelDownload = (id: number) =>
-  api<Download>(`/admin/downloads/${id}/cancel`, { method: 'POST' });
-
 // ---------------------------------------------------------------- admin : serveurs
 export const fetchProviders = () => api<Provider[]>('/admin/providers');
 export const createProvider = (payload: { name: string; base_url: string }) =>
@@ -69,8 +68,6 @@ export const deleteProvider = (id: number) =>
   api<void>(`/admin/providers/${id}`, { method: 'DELETE' });
 export const activateProvider = (id: number) =>
   api<ActivationResult>(`/admin/providers/${id}/activate`, { method: 'POST' });
-export const pullMissingModels = (id: number) =>
-  api<Download[]>(`/admin/providers/${id}/pull-missing`, { method: 'POST' });
 export const fetchInstalledModels = (providerId: number) =>
   api<InstalledModel[]>(`/admin/providers/${providerId}/installed`);
 

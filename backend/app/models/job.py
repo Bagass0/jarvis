@@ -17,7 +17,6 @@ from app.db.base import Base, TimestampMixin, str_enum
 
 
 class JobKind(StrEnum):
-    PULL_MODEL = "pull_model"  # payload : provider_id, tag, model_id
     INDEX_DOCUMENT = "index_document"  # payload : document_id
     SYNC_SOURCE = "sync_source"  # payload : source_id
 
