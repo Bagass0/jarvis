@@ -57,7 +57,7 @@ prod-check:
 	@[ "$(PLATFORM)" != none ] || { echo "✖ Aucun GPU détecté : Jarvis fait tourner ses modèles dans vLLM, qui demande un Mac (Apple Silicon) ou un GPU NVIDIA (pilote + nvidia-smi). Le mode processeur seul n'existe plus."; exit 1; }
 	@[ -n "$(PROD_FILES_$(PLATFORM))" ] || { echo "✖ PLATFORM=$(PLATFORM) inconnue : mac ou nvidia"; exit 1; }
 	@[ -f .env.prod ] || { echo "✖ .env.prod manquant : cp .env.prod.example .env.prod, puis remplis-le"; exit 1; }
-	@if grep -q CHANGE_ME .env.prod; then echo "✖ Remplace toutes les valeurs CHANGE_ME dans .env.prod"; exit 1; fi
+	@if grep -qE "^[^#]*CHANGE_ME" .env.prod; then echo "✖ Remplace toutes les valeurs CHANGE_ME dans .env.prod"; exit 1; fi
 	@echo "→ Machine : $(PROD_LABEL_$(PLATFORM))"
 	@if [ "$(PLATFORM)" = mac ] && ! curl -sf -m 3 http://localhost:8101/v1/models >/dev/null; then \
 		echo "⚠ Les instances vLLM ne répondent pas : make vllm VLLM_CONF=vllm/mac-96go.conf"; fi
